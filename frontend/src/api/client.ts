@@ -1,31 +1,74 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 
-/** Mirrors `FieldError` in `backend/src/adrobot/api/error_handlers.py`. */
+/** Mirrors `FieldError` in `backend/src/adrobot/api/schemas.py`. */
 export interface FieldError {
   loc: (string | number)[];
   message: string;
 }
 
-/** Mirrors `ErrorBody` in `backend/src/adrobot/api/error_handlers.py`. */
+/** Mirrors `ErrorBody` in `backend/src/adrobot/api/schemas.py`. */
 export interface ErrorBody {
   error: string;
   fields?: FieldError[];
+  step?: CreationStep;
 }
+
+/** Mirrors `CreationStep` in `backend/src/adrobot/errors.py`. */
+export type CreationStep = "campaign" | "geo_stream" | "offer_stream";
 
 /** Mirrors `HealthResponse` in `backend/src/adrobot/api/health.py`. */
 export interface Health {
   status: "ok";
 }
 
+/** Mirrors `Option` in `backend/src/adrobot/api/schemas.py`. */
+export interface Option {
+  id: number;
+  name: string;
+}
+
+/** Mirrors `OfferOption` in `backend/src/adrobot/api/schemas.py`. */
+export interface OfferOption {
+  id: number;
+  name: string;
+  state: string;
+  country: string[];
+}
+
+/** Mirrors `CreateCampaignRequest` in `backend/src/adrobot/api/schemas.py`. */
+export interface CreateCampaignRequest {
+  name: string;
+  geo: string;
+  offer_id: number;
+  domain_id: number;
+  group_id: number;
+  traffic_source_id: number;
+}
+
+/** Mirrors `CampaignCreated` in `backend/src/adrobot/api/schemas.py`. */
+export interface CampaignCreated {
+  campaign_id: number;
+  geo_stream_id: number;
+  offer_stream_id: number;
+  name: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly fields: FieldError[];
+  readonly step: CreationStep | undefined;
 
-  constructor(status: number, message: string, fields: FieldError[] = []) {
+  constructor(
+    status: number,
+    message: string,
+    fields: FieldError[] = [],
+    step?: CreationStep,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.fields = fields;
+    this.step = step;
   }
 }
 
@@ -46,7 +89,7 @@ async function toApiError(response: Response): Promise<ApiError> {
   try {
     const body: unknown = await response.json();
     if (isErrorBody(body)) {
-      return new ApiError(response.status, body.error, body.fields);
+      return new ApiError(response.status, body.error, body.fields, body.step);
     }
   } catch {
     // NOTE: a non-JSON error body (proxy or gateway page) falls back to the status text.
@@ -92,6 +135,45 @@ async function request<T>(
 
 export function apiGet<T>(path: string): Promise<T> {
   return request<T>("GET", path);
+}
+
+export function apiPost<T>(path: string, body: unknown): Promise<T> {
+  return request<T>("POST", path, body);
+}
+
+export function useOffers() {
+  return useQuery({
+    queryKey: ["offers"],
+    queryFn: () => apiGet<OfferOption[]>("/offers"),
+  });
+}
+
+export function useDomains() {
+  return useQuery({
+    queryKey: ["domains"],
+    queryFn: () => apiGet<Option[]>("/domains"),
+  });
+}
+
+export function useGroups() {
+  return useQuery({
+    queryKey: ["groups"],
+    queryFn: () => apiGet<Option[]>("/groups"),
+  });
+}
+
+export function useTrafficSources() {
+  return useQuery({
+    queryKey: ["traffic-sources"],
+    queryFn: () => apiGet<Option[]>("/traffic-sources"),
+  });
+}
+
+export function useCreateCampaign() {
+  return useMutation({
+    mutationFn: (request: CreateCampaignRequest) =>
+      apiPost<CampaignCreated>("/campaigns", request),
+  });
 }
 
 export function useHealth() {

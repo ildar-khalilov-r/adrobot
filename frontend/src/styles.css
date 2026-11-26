@@ -35,6 +35,22 @@ main {
   color: #b42318;
 }
 
+.state-success {
+  color: #067647;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  max-width: 24rem;
+  margin-bottom: 1rem;
+}
+
+.field-error {
+  margin: 0.25rem 0 0;
+  color: #b42318;
+}
+
 .state-empty {
   color: #52606d;
 }

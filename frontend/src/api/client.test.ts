@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiGet } from "./client";
+import { ApiError, apiGet, apiPost } from "./client";
 
 function stubFetch(response: Response | Error) {
   const fetchMock = vi.fn<typeof fetch>(() =>
@@ -78,6 +78,28 @@ describe("apiGet", () => {
   it("throws ApiError for a non-JSON success body", async () => {
     stubFetch(new Response("<html></html>", { status: 200 }));
     await expect(apiGet("/x")).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("carries the failed creation step", async () => {
+    stubFetch(
+      Response.json(
+        { error: "x failed", step: "offer_stream" },
+        { status: 502 },
+      ),
+    );
+    await expect(apiPost("/campaigns", {})).rejects.toMatchObject({
+      step: "offer_stream",
+    });
+  });
+
+  it("apiPost sends a JSON body with the POST method", async () => {
+    const fetchMock = stubFetch(Response.json({ ok: true }, { status: 201 }));
+    await apiPost("/campaigns", { name: "a" });
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      body: '{"name":"a"}',
+      headers: { "Content-Type": "application/json" },
+    });
   });
 
   it("reports an unreachable server as status 0", async () => {
