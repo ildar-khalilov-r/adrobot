@@ -1,0 +1,40 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  color: #1f2933;
+}
+
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.75rem 1.5rem;
+  border-bottom: 1px solid #d5dbe1;
+}
+
+.app-header nav a {
+  margin-right: 1rem;
+  text-decoration: none;
+  color: inherit;
+}
+
+.app-header nav a.active {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+main {
+  padding: 1.5rem;
+}
+
+.state {
+  margin: 0;
+}
+
+.state-error {
+  color: #b42318;
+}
+
+.state-empty {
+  color: #52606d;
+}
