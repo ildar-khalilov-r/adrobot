@@ -1,56 +1,55 @@
-body {
-  margin: 0;
-  font-family: system-ui, sans-serif;
-  color: #1f2933;
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
 }
 
-.app-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0.75rem 1.5rem;
-  border-bottom: 1px solid #d5dbe1;
+:root {
+  --radius: 0.5rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.45 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --success: oklch(0.527 0.154 150.069);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
 }
 
-.app-header nav a {
-  margin-right: 1rem;
-  text-decoration: none;
-  color: inherit;
-}
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
 
-.app-header nav a.active {
-  font-weight: 600;
-  text-decoration: underline;
-}
-
-main {
-  padding: 1.5rem;
-}
-
-.state {
-  margin: 0;
-}
-
-.state-error {
-  color: #b42318;
-}
-
-.state-success {
-  color: #067647;
-}
-
-.form-field {
-  display: flex;
-  flex-direction: column;
-  max-width: 24rem;
-  margin-bottom: 1rem;
-}
-
-.field-error {
-  margin: 0.25rem 0 0;
-  color: #b42318;
-}
-
-.state-empty {
-  color: #52606d;
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
 }

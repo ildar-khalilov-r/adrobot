@@ -1,6 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 
 import { EmptyState, ErrorMessage, Loading, QueryBoundary } from "./StateViews";
 
@@ -53,7 +54,20 @@ describe("QueryBoundary", () => {
       error: new Error("nope"),
     });
     render(<QueryBoundary query={query}>{renderRows}</QueryBoundary>);
-    expect(screen.getByRole("alert").textContent).toBe("nope");
+    expect(within(screen.getByRole("alert")).getByText("nope")).toBeTruthy();
+  });
+
+  it("offers Retry on the error, which refetches the query", async () => {
+    const refetch = vi.fn();
+    const query = queryOf({
+      isPending: false,
+      isError: true,
+      error: new Error("nope"),
+      refetch,
+    });
+    render(<QueryBoundary query={query}>{renderRows}</QueryBoundary>);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
   });
 
   it("renders the empty message for empty data", () => {

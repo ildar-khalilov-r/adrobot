@@ -1,24 +1,38 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+
 export function Loading() {
   return (
-    <p role="status" className="state state-loading">
+    <p role="status" className="text-sm text-muted-foreground">
       Loading…
     </p>
   );
 }
 
-export function ErrorMessage({ error }: { error: Error }) {
+export function ErrorMessage({
+  error,
+  onRetry,
+}: {
+  error: Error;
+  onRetry?: () => void;
+}) {
   return (
-    <p role="alert" className="state state-error">
-      {error.message}
-    </p>
+    <Alert variant="destructive" className="space-y-2">
+      <AlertDescription>{error.message}</AlertDescription>
+      {onRetry && (
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          Retry
+        </Button>
+      )}
+    </Alert>
   );
 }
 
 export function EmptyState({ message }: { message: string }) {
-  return <p className="state state-empty">{message}</p>;
+  return <p className="text-sm text-muted-foreground">{message}</p>;
 }
 
 type EmptyProps<T> =
@@ -36,7 +50,9 @@ export function QueryBoundary<T>(props: QueryBoundaryProps<T>) {
     return <Loading />;
   }
   if (query.isError) {
-    return <ErrorMessage error={query.error} />;
+    return (
+      <ErrorMessage error={query.error} onRetry={() => void query.refetch()} />
+    );
   }
   if (props.isEmpty?.(query.data)) {
     return <EmptyState message={props.emptyMessage} />;

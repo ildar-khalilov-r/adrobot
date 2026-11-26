@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -82,9 +82,9 @@ describe("CreatorPage lookups", () => {
         Response.json({ error: "Keitaro unreachable" }, { status: 502 }),
     });
     renderPage();
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Keitaro unreachable",
-    );
+    expect(
+      within(await screen.findByRole("alert")).getByText("Keitaro unreachable"),
+    ).toBeTruthy();
   });
 
   it("shows an empty message for an empty lookup", async () => {
@@ -181,6 +181,11 @@ describe("CreatorPage submit", () => {
       name: "Open in the editor",
     });
     expect(link.getAttribute("href")).toBe("/editor?campaign=7");
+    expect(
+      screen
+        .getByRole("link", { name: "View created campaigns" })
+        .getAttribute("href"),
+    ).toBe("/created");
   });
 
   it("shows server field errors inline for a 422", async () => {
@@ -199,9 +204,7 @@ describe("CreatorPage submit", () => {
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
     const message = await screen.findByText("Invalid country code");
     expect(
-      message
-        .closest(".form-field")
-        ?.contains(screen.getByLabelText("Geo code")),
+      message.closest("div")?.contains(screen.getByLabelText("Geo code")),
     ).toBe(true);
     expect(screen.getByRole("alert").textContent).toBe(
       "Request validation failed",

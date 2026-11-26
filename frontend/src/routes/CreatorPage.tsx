@@ -1,6 +1,5 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
 
 import {
   ApiError,
@@ -12,8 +11,21 @@ import {
   type CreateCampaignRequest,
   type OfferOption,
   type Option,
-} from "../api/client";
-import { QueryBoundary } from "../components/StateViews";
+} from "@/api/client";
+import { QueryBoundary } from "@/components/StateViews";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { TextLink } from "@/components/ui/text-link";
 
 const GEO_PATTERN = /^[A-Z]{2}$/;
 
@@ -91,6 +103,10 @@ function serverFieldErrors(error: unknown): Partial<Record<FieldName, string>> {
   return errors;
 }
 
+function FieldError({ message }: { message: string | undefined }) {
+  return message ? <p className="text-sm text-destructive">{message}</p> : null;
+}
+
 interface LookupSelectProps<T extends Option> {
   label: string;
   field: FieldName;
@@ -113,15 +129,15 @@ function LookupSelect<T extends Option>({
   optionDisabled = () => false,
 }: LookupSelectProps<T>) {
   return (
-    <div className="form-field">
-      <label htmlFor={field}>{label}</label>
+    <div className="grid gap-2">
+      <Label htmlFor={field}>{label}</Label>
       <QueryBoundary
         query={query}
         isEmpty={(options) => options.length === 0}
         emptyMessage={`No ${label.toLowerCase()} options in Keitaro`}
       >
         {(options) => (
-          <select
+          <NativeSelect
             id={field}
             value={value}
             onChange={(event) => onChange(field, event.target.value)}
@@ -136,10 +152,10 @@ function LookupSelect<T extends Option>({
                 {optionLabel(option)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         )}
       </QueryBoundary>
-      {error && <p className="field-error">{error}</p>}
+      <FieldError message={error} />
     </div>
   );
 }
@@ -181,86 +197,104 @@ export function CreatorPage() {
   }
 
   return (
-    <section>
-      <h1>Creator</h1>
+    <section className="space-y-4">
+      <h1 className="text-2xl font-semibold">Creator</h1>
       {create.isSuccess && (
-        <p role="status" className="state state-success">
-          Created campaign “{create.data.name}”.{" "}
-          <Link to={`/editor?campaign=${create.data.campaign_id}`}>
-            Open in the editor
-          </Link>
-        </p>
+        <Alert variant="success" role="status">
+          <AlertDescription>
+            Created campaign “{create.data.name}”.{" "}
+            <TextLink to={`/editor?campaign=${create.data.campaign_id}`}>
+              Open in the editor
+            </TextLink>
+            {" · "}
+            <TextLink to="/created">View created campaigns</TextLink>
+          </AlertDescription>
+        </Alert>
       )}
-      <form onSubmit={submit} noValidate>
-        <div className="form-field">
-          <label htmlFor="name">Name</label>
-          <input
-            id="name"
-            value={form.name}
-            onChange={(event) => setField("name", event.target.value)}
-          />
-          {fieldErrors.name && (
-            <p className="field-error">{fieldErrors.name}</p>
-          )}
-        </div>
-        <div className="form-field">
-          <label htmlFor="geo">Geo code</label>
-          <input
-            id="geo"
-            value={form.geo}
-            maxLength={2}
-            onChange={(event) =>
-              setField("geo", event.target.value.toUpperCase())
-            }
-          />
-          {fieldErrors.geo && <p className="field-error">{fieldErrors.geo}</p>}
-        </div>
-        <LookupSelect
-          label="Offer"
-          field="offer_id"
-          value={form.offer_id}
-          error={fieldErrors.offer_id}
-          query={offers}
-          onChange={setField}
-          optionLabel={offerLabel}
-          optionDisabled={(offer) => offer.state !== "active"}
-        />
-        <LookupSelect
-          label="Domain"
-          field="domain_id"
-          value={form.domain_id}
-          error={fieldErrors.domain_id}
-          query={domains}
-          onChange={setField}
-        />
-        <LookupSelect
-          label="Group"
-          field="group_id"
-          value={form.group_id}
-          error={fieldErrors.group_id}
-          query={groups}
-          onChange={setField}
-        />
-        <LookupSelect
-          label="Traffic source"
-          field="traffic_source_id"
-          value={form.traffic_source_id}
-          error={fieldErrors.traffic_source_id}
-          query={trafficSources}
-          onChange={setField}
-        />
-        {failure && (
-          <p role="alert" className="state state-error">
-            {failure instanceof ApiError && failure.step ? (
-              <strong>Step “{failure.step}”: </strong>
-            ) : null}
-            {failure.message}
-          </p>
-        )}
-        <button type="submit" disabled={create.isPending}>
-          {create.isPending ? "Creating…" : "Create campaign"}
-        </button>
-      </form>
+      <Card>
+        <CardHeader>
+          <CardTitle>New campaign</CardTitle>
+          <CardDescription>
+            Creates the campaign in Keitaro with its stream and offer.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit} noValidate className="grid gap-4">
+            <div className="grid gap-2">
+              <Label htmlFor="name">Name</Label>
+              <Input
+                id="name"
+                value={form.name}
+                onChange={(event) => setField("name", event.target.value)}
+              />
+              <FieldError message={fieldErrors.name} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="geo">Geo code</Label>
+              <Input
+                id="geo"
+                value={form.geo}
+                maxLength={2}
+                onChange={(event) =>
+                  setField("geo", event.target.value.toUpperCase())
+                }
+              />
+              <FieldError message={fieldErrors.geo} />
+            </div>
+            <LookupSelect
+              label="Offer"
+              field="offer_id"
+              value={form.offer_id}
+              error={fieldErrors.offer_id}
+              query={offers}
+              onChange={setField}
+              optionLabel={offerLabel}
+              optionDisabled={(offer) => offer.state !== "active"}
+            />
+            <LookupSelect
+              label="Domain"
+              field="domain_id"
+              value={form.domain_id}
+              error={fieldErrors.domain_id}
+              query={domains}
+              onChange={setField}
+            />
+            <LookupSelect
+              label="Group"
+              field="group_id"
+              value={form.group_id}
+              error={fieldErrors.group_id}
+              query={groups}
+              onChange={setField}
+            />
+            <LookupSelect
+              label="Traffic source"
+              field="traffic_source_id"
+              value={form.traffic_source_id}
+              error={fieldErrors.traffic_source_id}
+              query={trafficSources}
+              onChange={setField}
+            />
+            {failure && (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {failure instanceof ApiError && failure.step ? (
+                    <strong>Step “{failure.step}”: </strong>
+                  ) : null}
+                  {failure.message}
+                </AlertDescription>
+              </Alert>
+            )}
+            <Button
+              type="submit"
+              className="justify-self-start"
+              disabled={create.isPending}
+            >
+              {create.isPending ? "Creating…" : "Create campaign"}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 
 /** Mirrors `FieldError` in `backend/src/adrobot/api/schemas.py`. */
 export interface FieldError {
@@ -51,6 +51,23 @@ export interface CampaignCreated {
   geo_stream_id: number;
   offer_stream_id: number;
   name: string;
+}
+
+/** Mirrors `CreatedCampaignItem`; `created_at` is an ISO 8601 UTC string, `name` and `state` are null when `deleted`. */
+export interface CreatedCampaignItem {
+  keitaro_campaign_id: number;
+  created_at: string;
+  name: string | null;
+  state: string | null;
+  deleted: boolean;
+}
+
+/** Mirrors `CreatedCampaignsPage` in `backend/src/adrobot/api/schemas.py`. */
+export interface CreatedCampaignsPage {
+  items: CreatedCampaignItem[];
+  total: number;
+  offset: number;
+  limit: number;
 }
 
 export class ApiError extends Error {
@@ -173,6 +190,17 @@ export function useCreateCampaign() {
   return useMutation({
     mutationFn: (request: CreateCampaignRequest) =>
       apiPost<CampaignCreated>("/campaigns", request),
+  });
+}
+
+export function useCreatedCampaigns(offset: number, limit: number) {
+  return useQuery({
+    queryKey: ["created-campaigns", offset, limit],
+    queryFn: () =>
+      apiGet<CreatedCampaignsPage>(
+        `/campaigns/created?offset=${offset}&limit=${limit}`,
+      ),
+    placeholderData: keepPreviousData,
   });
 }
 
