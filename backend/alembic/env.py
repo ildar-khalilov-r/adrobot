@@ -7,7 +7,10 @@ from alembic import context
 from sqlalchemy.engine import Connection
 
 from adrobot.config import load_settings
-from adrobot.db import Base, create_engine
+from adrobot.db import create_engine
+
+# NOTE: importing `adrobot.models` registers every table on `Base.metadata`.
+from adrobot.models import Base
 
 config = context.config
 if config.config_file_name is not None:

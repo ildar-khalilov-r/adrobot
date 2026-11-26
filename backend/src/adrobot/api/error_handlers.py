@@ -6,10 +6,17 @@ from collections.abc import Awaitable, Callable
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from adrobot.errors import ConflictError, DomainError, InvalidInputError, NotFoundError
+from adrobot.api.schemas import ErrorBody, FieldError
+from adrobot.errors import (
+    CampaignCreationError,
+    ConflictError,
+    DomainError,
+    InvalidInputError,
+    KeitaroError,
+    NotFoundError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -17,23 +24,10 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     NotFoundError: 404,
     ConflictError: 409,
     InvalidInputError: 422,
+    KeitaroError: 502,
 }
 
 INTERNAL_ERROR_MESSAGE = "Internal error"
-
-
-class FieldError(BaseModel):
-    """One invalid request field: where it is and what is wrong."""
-
-    loc: list[str | int]
-    message: str
-
-
-class ErrorBody(BaseModel):
-    """Body of every error response; `fields` is present only for validation failures."""
-
-    error: str
-    fields: list[FieldError] | None = None
 
 
 def render(status: int, body: ErrorBody) -> JSONResponse:
@@ -48,6 +42,12 @@ def domain_error_handler(status: int) -> Callable[[Request, Exception], Awaitabl
         return render(status, ErrorBody(error=str(exc)))
 
     return handle
+
+
+async def handle_campaign_creation_error(_request: Request, exc: Exception) -> JSONResponse:
+    """Render a failed creation step as 502, naming the step in `step` and in the message."""
+    assert isinstance(exc, CampaignCreationError)
+    return render(502, ErrorBody(error=str(exc), step=exc.step))
 
 
 async def handle_unmapped_domain_error(_request: Request, exc: Exception) -> JSONResponse:
@@ -79,6 +79,7 @@ def register_error_handlers(app: FastAPI) -> None:
     """Attach every error handler to `app`; Starlette picks the nearest class in the MRO."""
     for kind, status in STATUS_BY_ERROR.items():
         app.add_exception_handler(kind, domain_error_handler(status))
+    app.add_exception_handler(CampaignCreationError, handle_campaign_creation_error)
     app.add_exception_handler(DomainError, handle_unmapped_domain_error)
     app.add_exception_handler(RequestValidationError, handle_validation_error)
     app.add_exception_handler(StarletteHTTPException, handle_http_exception)

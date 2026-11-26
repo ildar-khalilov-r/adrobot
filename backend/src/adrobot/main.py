@@ -5,10 +5,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from adrobot.api.campaigns import router as campaigns_router
 from adrobot.api.error_handlers import register_error_handlers
 from adrobot.api.health import router as health_router
+from adrobot.api.lookups import router as lookups_router
 from adrobot.config import Settings, load_settings
 from adrobot.db import create_engine, create_session_factory
+from adrobot.keitaro.client import KeitaroClient, build_http_client
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -21,11 +24,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = resolved
         app.state.session_factory = create_session_factory(engine)
         try:
-            yield
+            async with build_http_client(resolved) as http:
+                app.state.keitaro = KeitaroClient(http)
+                yield
         finally:
             await engine.dispose()
 
     app = FastAPI(title="Adrobot", lifespan=lifespan)
     register_error_handlers(app)
     app.include_router(health_router)
+    app.include_router(campaigns_router)
+    app.include_router(lookups_router)
     return app

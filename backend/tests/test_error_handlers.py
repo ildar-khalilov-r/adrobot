@@ -7,11 +7,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from adrobot.api.dependencies import get_session
-from adrobot.errors import ConflictError, DomainError, InvalidInputError, NotFoundError
+from adrobot.errors import (
+    ConflictError,
+    DomainError,
+    InvalidInputError,
+    KeitaroBlockedError,
+    KeitaroError,
+    NotFoundError,
+)
 
 
 @pytest.fixture
 def probe(app: FastAPI, client: AsyncClient) -> AsyncClient:
+    # NOTE: the route decorator registers each probe; none is called by name.
     @app.get("/probe/raise/{kind}")
     async def raise_error(kind: str) -> None:  # pyright: ignore[reportUnusedFunction]
         errors: dict[str, DomainError] = {
@@ -19,6 +27,8 @@ def probe(app: FastAPI, client: AsyncClient) -> AsyncClient:
             "conflict": ConflictError("Offer already in stream"),
             "invalid": InvalidInputError("Shares must sum to 100"),
             "unmapped": DomainError("Unmapped"),
+            "keitaro": KeitaroError("GET offers", 404, "Offer not found"),
+            "blocked": KeitaroBlockedError("GET offers", 403, "blocked by Cloudflare"),
         }
         raise errors[kind]
 
@@ -52,6 +62,14 @@ async def test_domain_errors_map_to_status(
     assert response.json() == {"error": message}
 
 
+@pytest.mark.parametrize("kind", ["keitaro", "blocked"])
+async def test_keitaro_errors_map_to_502_naming_the_endpoint(probe: AsyncClient, kind: str) -> None:
+    response = await probe.get(f"/probe/raise/{kind}")
+
+    assert response.status_code == 502
+    assert "GET offers" in response.json()["error"]
+
+
 async def test_unmapped_domain_error_is_generic_500(probe: AsyncClient) -> None:
     response = await probe.get("/probe/raise/unmapped")
 
@@ -61,6 +79,7 @@ async def test_unmapped_domain_error_is_generic_500(probe: AsyncClient) -> None:
 
 
 async def test_unexpected_exception_is_generic_500(app: FastAPI) -> None:
+    # NOTE: registered by the route decorator, never called by name.
     @app.get("/probe/boom")
     async def boom() -> None:  # pyright: ignore[reportUnusedFunction]
         raise RuntimeError("secret detail")

@@ -7,6 +7,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from adrobot.config import Settings
+from adrobot.keitaro.client import KeitaroClient
 
 
 def get_settings(request: Request) -> Settings:
@@ -19,6 +20,12 @@ def get_session_factory(request: Request) -> async_sessionmaker[AsyncSession]:
     """Return the session factory created at startup."""
     factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
     return factory
+
+
+def get_keitaro_client(request: Request) -> KeitaroClient:
+    """Return the Keitaro client created at startup, shared by all requests."""
+    client: KeitaroClient = request.app.state.keitaro
+    return client
 
 
 async def get_session(
