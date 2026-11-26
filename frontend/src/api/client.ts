@@ -1,4 +1,9 @@
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 /** Mirrors `FieldError` in `backend/src/adrobot/api/schemas.py`. */
 export interface FieldError {
@@ -10,11 +15,17 @@ export interface FieldError {
 export interface ErrorBody {
   error: string;
   fields?: FieldError[];
-  step?: CreationStep;
+  step?: KeitaroStep;
 }
 
 /** Mirrors `CreationStep` in `backend/src/adrobot/errors.py`. */
 export type CreationStep = "campaign" | "geo_stream" | "offer_stream";
+
+/** Mirrors `SaveStep` in `backend/src/adrobot/errors.py`. */
+export type SaveStep = "read_stream" | "read_offers" | "update_stream";
+
+/** Mirrors `KeitaroStep` in `backend/src/adrobot/errors.py`. */
+export type KeitaroStep = CreationStep | SaveStep;
 
 /** Mirrors `HealthResponse` in `backend/src/adrobot/api/health.py`. */
 export interface Health {
@@ -70,16 +81,75 @@ export interface CreatedCampaignsPage {
   limit: number;
 }
 
+/** Mirrors `CampaignSummary` in `backend/src/adrobot/api/schemas.py`. */
+export interface CampaignSummary {
+  id: number;
+  name: string;
+  state: string;
+}
+
+/** Mirrors `CampaignsPage`; Keitaro reports no total, so there is none. */
+export interface CampaignsPage {
+  items: CampaignSummary[];
+  offset: number;
+  limit: number;
+}
+
+/** Mirrors `StreamOfferView`; `pinned_share` is set exactly when `pinned` is true. */
+export interface StreamOfferView {
+  offer_id: number;
+  share: number;
+  state: string;
+  pinned: boolean;
+  pinned_share: number | null;
+}
+
+/** Mirrors `RemovedOfferView`; `removed_at` is an ISO 8601 UTC string. */
+export interface RemovedOfferView {
+  offer_id: number;
+  removed_at: string;
+}
+
+/** Mirrors `StreamView`: a `landings` stream, its removed offers newest first. */
+export interface StreamView {
+  id: number;
+  name: string;
+  position: number;
+  state: string;
+  offers: StreamOfferView[];
+  removed: RemovedOfferView[];
+}
+
+/** Mirrors `CampaignDetail` in `backend/src/adrobot/api/schemas.py`. */
+export interface CampaignDetail {
+  campaign: CampaignSummary;
+  streams: StreamView[];
+}
+
+/** Mirrors `DraftOfferIn` in `backend/src/adrobot/api/schemas.py`. */
+export interface DraftOfferIn {
+  offer_id: number;
+  share: number;
+  pinned: boolean;
+}
+
+/** Mirrors `SaveStreamRequest`; each list holds at most 500 ids. */
+export interface SaveStreamRequest {
+  offers: DraftOfferIn[];
+  removed: number[];
+  removed_completely: number[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly fields: FieldError[];
-  readonly step: CreationStep | undefined;
+  readonly step: KeitaroStep | undefined;
 
   constructor(
     status: number,
     message: string,
     fields: FieldError[] = [],
-    step?: CreationStep,
+    step?: KeitaroStep,
   ) {
     super(message);
     this.name = "ApiError";
@@ -158,6 +228,10 @@ export function apiPost<T>(path: string, body: unknown): Promise<T> {
   return request<T>("POST", path, body);
 }
 
+export function apiPut<T>(path: string, body: unknown): Promise<T> {
+  return request<T>("PUT", path, body);
+}
+
 export function useOffers() {
   return useQuery({
     queryKey: ["offers"],
@@ -201,6 +275,45 @@ export function useCreatedCampaigns(offset: number, limit: number) {
         `/campaigns/created?offset=${offset}&limit=${limit}`,
       ),
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useCampaigns(offset: number, limit: number) {
+  return useQuery({
+    queryKey: ["campaigns", offset, limit],
+    queryFn: () =>
+      apiGet<CampaignsPage>(`/campaigns?offset=${offset}&limit=${limit}`),
+    placeholderData: keepPreviousData,
+  });
+}
+
+const campaignKey = (campaignId: number) => ["campaign", campaignId] as const;
+
+export function useCampaign(campaignId: number) {
+  return useQuery({
+    queryKey: campaignKey(campaignId),
+    queryFn: () => apiGet<CampaignDetail>(`/campaigns/${campaignId}`),
+  });
+}
+
+/** Saves one stream; on success the PUT response replaces that stream in the cached campaign. */
+export function useSaveStream(campaignId: number, streamId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SaveStreamRequest) =>
+      apiPut<StreamView>(`/streams/${streamId}/offers`, body),
+    onSuccess: (saved) => {
+      queryClient.setQueryData<CampaignDetail>(
+        campaignKey(campaignId),
+        (detail) =>
+          detail && {
+            ...detail,
+            streams: detail.streams.map((stream) =>
+              stream.id === saved.id ? saved : stream,
+            ),
+          },
+      );
+    },
   });
 }
 

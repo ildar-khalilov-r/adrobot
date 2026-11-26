@@ -1,6 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { ApiError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
@@ -19,9 +20,23 @@ export function ErrorMessage({
   error: Error;
   onRetry?: () => void;
 }) {
+  const step = error instanceof ApiError ? error.step : undefined;
+  const fields = error instanceof ApiError ? error.fields : [];
   return (
     <Alert variant="destructive" className="space-y-2">
-      <AlertDescription>{error.message}</AlertDescription>
+      <AlertDescription>
+        {step && <strong>Step “{step}”: </strong>}
+        {error.message}
+      </AlertDescription>
+      {fields.length > 0 && (
+        <ul className="list-disc pl-5 text-sm">
+          {fields.map(({ loc, message }) => (
+            <li key={`${loc.join(".")}:${message}`}>
+              {loc.join(".")}: {message}
+            </li>
+          ))}
+        </ul>
+      )}
       {onRetry && (
         <Button variant="outline" size="sm" onClick={onRetry}>
           Retry
@@ -49,13 +64,15 @@ export function QueryBoundary<T>(props: QueryBoundaryProps<T>) {
   if (query.isPending) {
     return <Loading />;
   }
-  if (query.isError) {
+  // IMPORTANT: a failed background refetch keeps the old data on screen, so unsaved drafts survive it.
+  if (query.isError && query.data === undefined) {
     return (
       <ErrorMessage error={query.error} onRetry={() => void query.refetch()} />
     );
   }
-  if (props.isEmpty?.(query.data)) {
+  const data = query.data as T; // NOTE: here the query succeeded, or failed on a refetch and kept its data.
+  if (props.isEmpty?.(data)) {
     return <EmptyState message={props.emptyMessage} />;
   }
-  return <>{children(query.data)}</>;
+  return <>{children(data)}</>;
 }

@@ -1,9 +1,7 @@
-import { useState } from "react";
-
 import { useCreatedCampaigns, type CreatedCampaignItem } from "@/api/client";
+import { Pager, StalePage } from "@/components/Pager";
+import { StateBadge } from "@/components/StateBadge";
 import { QueryBoundary } from "@/components/StateViews";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -13,8 +11,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { TextLink } from "@/components/ui/text-link";
-
-const PAGE_SIZE = 20;
+import { PAGE_SIZE, usePagedOffset } from "@/components/usePagedOffset";
 
 function CampaignRow({ item }: { item: CreatedCampaignItem }) {
   return (
@@ -29,11 +26,7 @@ function CampaignRow({ item }: { item: CreatedCampaignItem }) {
         )}
       </TableCell>
       <TableCell>
-        {item.state !== null && (
-          <Badge variant={item.state === "active" ? "default" : "secondary"}>
-            {item.state}
-          </Badge>
-        )}
+        {item.state !== null && <StateBadge state={item.state} />}
       </TableCell>
       <TableCell>{new Date(item.created_at).toLocaleString()}</TableCell>
       <TableCell>
@@ -48,24 +41,26 @@ function CampaignRow({ item }: { item: CreatedCampaignItem }) {
 }
 
 export function CreatedCampaignsPage() {
-  const [offset, setOffset] = useState(0);
+  const paging = usePagedOffset();
+  const { offset } = paging;
   const query = useCreatedCampaigns(offset, PAGE_SIZE);
   const total = query.data?.total;
-  const showPager = query.isError || (total !== undefined && total > 0);
+  const showPager = offset > 0 || !!query.data?.items.length;
 
   return (
     <section className="space-y-4">
       <h1 className="text-2xl font-semibold">Created campaigns</h1>
       <QueryBoundary
         query={query}
-        isEmpty={(page) => page.total === 0}
-        emptyMessage="Adrobot has not created any campaigns yet."
+        isEmpty={(page) => page.items.length === 0}
+        emptyMessage={
+          offset > 0
+            ? "No campaigns on this page."
+            : "Adrobot has not created any campaigns yet."
+        }
       >
         {(page) => (
-          <div
-            aria-busy={query.isPlaceholderData}
-            className={query.isPlaceholderData ? "opacity-60" : undefined}
-          >
+          <StalePage stale={query.isPlaceholderData}>
             <Table aria-label="Created campaigns">
               <TableHeader>
                 <TableRow>
@@ -81,41 +76,23 @@ export function CreatedCampaignsPage() {
                 ))}
               </TableBody>
             </Table>
-          </div>
+          </StalePage>
         )}
       </QueryBoundary>
       {showPager && (
-        <nav
-          aria-label="Pagination"
-          className="flex items-center justify-between"
-        >
-          <p className="text-sm text-muted-foreground">
-            {query.data &&
-              (query.data.items.length === 0
-                ? `No rows at offset ${query.data.offset} of ${query.data.total}`
-                : `${query.data.offset + 1}–${query.data.offset + query.data.items.length} of ${query.data.total}`)}
-          </p>
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              disabled={offset === 0 || query.isFetching}
-              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-            >
-              Previous
-            </Button>
-            <Button
-              variant="outline"
-              disabled={
-                total === undefined ||
-                offset + PAGE_SIZE >= total ||
-                query.isFetching
-              }
-              onClick={() => setOffset(offset + PAGE_SIZE)}
-            >
-              Next
-            </Button>
-          </div>
-        </nav>
+        <Pager
+          {...paging}
+          noun="rows"
+          shown={
+            query.data && {
+              offset: query.data.offset,
+              count: query.data.items.length,
+              total: query.data.total,
+            }
+          }
+          isFetching={query.isFetching}
+          canNext={total !== undefined && offset + PAGE_SIZE < total}
+        />
       )}
     </section>
   );

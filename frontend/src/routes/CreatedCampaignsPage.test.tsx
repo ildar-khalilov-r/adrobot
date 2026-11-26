@@ -93,6 +93,22 @@ describe("CreatedCampaignsPage", () => {
     expect(
       within(await screen.findByRole("alert")).getByText("Keitaro is down"),
     ).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Pagination" })).toBeNull();
+  });
+
+  it("keeps Previous reachable on an empty page past the end", async () => {
+    const user = userEvent.setup();
+    stubPages({
+      [FIRST]: page({ total: 21, items: [row(2, "Newer")] }),
+      [SECOND]: page({ total: 21, offset: 20 }),
+    });
+    renderPage();
+
+    await screen.findByText("Newer");
+    await user.click(button("Next"));
+    await screen.findByText("No campaigns on this page.");
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(button("Previous").disabled).toBe(false);
   });
 
   it("keeps Previous reachable after an error on page 2 and Retry refetches", async () => {
