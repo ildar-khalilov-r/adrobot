@@ -30,12 +30,13 @@ def test_migrations_build_the_schema_the_models_declare(
 
     engine = create_engine(f"sqlite:///{database.as_posix()}")
     with engine.connect() as connection:
-        assert "created_campaigns" in inspect(connection).get_table_names()
+        tables = set(inspect(connection).get_table_names())
+        assert {"created_campaigns", "stream_offer_pins", "removed_offers"} <= tables
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
     engine.dispose()
 
 
-def test_downgrade_removes_the_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_downgrade_removes_the_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     database = tmp_path / "migrated.db"
     config = upgrade_config(database, monkeypatch)
     command.upgrade(config, "head")
@@ -44,5 +45,5 @@ def test_downgrade_removes_the_table(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     engine = create_engine(f"sqlite:///{database.as_posix()}")
     with engine.connect() as connection:
-        assert "created_campaigns" not in inspect(connection).get_table_names()
+        assert inspect(connection).get_table_names() == ["alembic_version"]
     engine.dispose()

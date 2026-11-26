@@ -35,15 +35,36 @@ class KeitaroBlockedError(KeitaroError):
 
 
 CreationStep = Literal["campaign", "geo_stream", "offer_stream"]
+SaveStep = Literal["read_stream", "read_offers", "update_stream"]
+KeitaroStep = CreationStep | SaveStep
 
-STEP_LABELS: dict[CreationStep, str] = {
+STEP_LABELS: dict[KeitaroStep, str] = {
     "campaign": "campaign",
     "geo_stream": "geo stream",
     "offer_stream": "offer stream",
+    "read_stream": "read stream",
+    "read_offers": "read offers",
+    "update_stream": "update stream",
 }
 
 
-class CampaignCreationError(DomainError):
+class KeitaroStepError(DomainError):
+    """A named step of a multi-call use case failed in Keitaro; `step` names it."""
+
+    def __init__(self, step: KeitaroStep, cause: KeitaroError, message: str) -> None:
+        self.step: KeitaroStep = step
+        self.cause = cause
+        super().__init__(message)
+
+
+class StreamSaveError(KeitaroStepError):
+    """A Keitaro call of the editor save failed; `step` names it, nothing was persisted."""
+
+    def __init__(self, step: SaveStep, cause: KeitaroError) -> None:
+        super().__init__(step, cause, f"Saving the stream failed at {STEP_LABELS[step]}: {cause}")
+
+
+class CampaignCreationError(KeitaroStepError):
     """One step of the campaign creation failed in Keitaro; `step` names it.
 
     IMPORTANT: `orphaned_campaign_id` is set only when the rollback delete failed too, so the
@@ -58,8 +79,6 @@ class CampaignCreationError(DomainError):
         orphaned_campaign_id: int | None = None,
         unknown_campaign_name: str | None = None,
     ) -> None:
-        self.step: CreationStep = step
-        self.cause = cause
         self.orphaned_campaign_id = orphaned_campaign_id
         self.unknown_campaign_name = unknown_campaign_name
         message = f"Creating the {STEP_LABELS[step]} failed: {cause}"
@@ -72,4 +91,4 @@ class CampaignCreationError(DomainError):
                 f". The campaign may exist in Keitaro under the name {unknown_campaign_name!r}"
                 " and could not be rolled back"
             )
-        super().__init__(message)
+        super().__init__(step, cause, message)

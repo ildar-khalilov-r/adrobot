@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from adrobot.api.campaigns import router as campaigns_router
+from adrobot.api.editor import router as editor_router
 from adrobot.api.error_handlers import register_error_handlers
 from adrobot.api.health import router as health_router
 from adrobot.api.lookups import router as lookups_router
@@ -34,5 +35,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
     app.include_router(health_router)
     app.include_router(campaigns_router)
+    app.include_router(editor_router)
     app.include_router(lookups_router)
     return app

@@ -20,6 +20,9 @@ from adrobot.keitaro.models import (
 USER_AGENT = "adrobot/0.1"
 TIMEOUT_SECONDS = 30.0
 MAX_BODY_CHARS = 300
+NOT_FOUND = 404
+CAMPAIGN_NOT_FOUND = "Campaign not found"
+STREAM_NOT_FOUND = "Stream not found"
 
 _OBJECT = TypeAdapter(dict[str, object])
 _LIST = TypeAdapter(list[object])
@@ -63,6 +66,14 @@ def _error_text(response: httpx.Response) -> str:
     body = _json_object(response)
     message = None if body is None else body.get("error")
     return _excerpt(message if isinstance(message, str) else response.text)
+
+
+def is_missing_resource(error: KeitaroError, message: str) -> bool:
+    """Whether `error` is Keitaro's 404 `{"error": <message>}` for a missing resource.
+
+    IMPORTANT: a 404 with any other body (a wrong base URL or path) is not a missing resource.
+    """
+    return error.status == NOT_FOUND and error.body == message
 
 
 class KeitaroClient:

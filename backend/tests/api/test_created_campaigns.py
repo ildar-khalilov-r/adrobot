@@ -11,23 +11,25 @@ from adrobot.config import Settings
 from adrobot.keitaro.client import KeitaroClient, build_http_client
 from adrobot.models import CreatedCampaign
 from adrobot.services.created_campaigns import MAX_IN_FLIGHT
-from tests.support import FakeKeitaro
+from tests.support import FakeKeitaro, seed
 
 URL = "/api/campaigns/created"
 BASE = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 
 
-async def seed(
+async def seed_created(
     session_factory: async_sessionmaker[AsyncSession], fake: FakeKeitaro, count: int
 ) -> None:
     """Rows 1..count, campaign `n` created `n` minutes after `BASE`, all live in Keitaro."""
-    async with session_factory() as session:
-        for n in range(1, count + 1):
-            session.add(
-                CreatedCampaign(keitaro_campaign_id=n, created_at=BASE + timedelta(minutes=n))
-            )
-            fake.add_campaign(n, f"Campaign {n}")
-        await session.commit()
+    for n in range(1, count + 1):
+        fake.add_campaign(n, f"Campaign {n}")
+    await seed(
+        session_factory,
+        *(
+            CreatedCampaign(keitaro_campaign_id=n, created_at=BASE + timedelta(minutes=n))
+            for n in range(1, count + 1)
+        ),
+    )
 
 
 async def test_empty_table_returns_an_empty_page(
@@ -45,7 +47,7 @@ async def test_lists_newest_first_with_live_name_state_and_utc_timestamp(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 3)
+    await seed_created(session_factory, fake_keitaro, 3)
     fake_keitaro.add_campaign(2, "Renamed", state="disabled")
 
     response = await client.get(URL)
@@ -68,11 +70,13 @@ async def test_equal_timestamps_are_ordered_by_id_descending(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    async with session_factory() as session:
-        for campaign_id in (10, 11):
-            session.add(CreatedCampaign(keitaro_campaign_id=campaign_id, created_at=BASE))
-            fake_keitaro.add_campaign(campaign_id, f"C{campaign_id}")
-        await session.commit()
+    for campaign_id in (10, 11):
+        fake_keitaro.add_campaign(campaign_id, f"C{campaign_id}")
+    await seed(
+        session_factory,
+        CreatedCampaign(keitaro_campaign_id=10, created_at=BASE),
+        CreatedCampaign(keitaro_campaign_id=11, created_at=BASE),
+    )
 
     response = await client.get(URL)
 
@@ -84,7 +88,7 @@ async def test_pages_by_offset_and_limit_and_reports_the_total(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 5)
+    await seed_created(session_factory, fake_keitaro, 5)
 
     response = await client.get(URL, params={"offset": 2, "limit": 2})
 
@@ -99,7 +103,7 @@ async def test_offset_past_the_end_is_an_empty_page_with_the_total(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 2)
+    await seed_created(session_factory, fake_keitaro, 2)
 
     response = await client.get(URL, params={"offset": 10})
 
@@ -135,7 +139,7 @@ async def test_a_keitaro_404_marks_only_that_row_deleted(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 3)
+    await seed_created(session_factory, fake_keitaro, 3)
     del fake_keitaro.campaigns[2]
 
     response = await client.get(URL)
@@ -154,7 +158,7 @@ async def test_a_404_that_is_not_campaign_not_found_fails_the_page_with_502(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 3)
+    await seed_created(session_factory, fake_keitaro, 3)
     fake_keitaro.failures["GET campaigns/2"] = 404
 
     response = await client.get(URL)
@@ -168,7 +172,7 @@ async def test_a_non_404_keitaro_error_fails_the_page_with_502(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 3)
+    await seed_created(session_factory, fake_keitaro, 3)
     fake_keitaro.failures["GET campaigns/2"] = 500
 
     response = await client.get(URL)
@@ -182,7 +186,7 @@ async def test_with_several_failures_the_first_row_in_page_order_is_reported(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 4)
+    await seed_created(session_factory, fake_keitaro, 4)
     fake_keitaro.failures["GET campaigns/1"] = 500
     fake_keitaro.failures["GET campaigns/3"] = 404
 
@@ -200,7 +204,7 @@ async def test_at_most_five_keitaro_requests_are_in_flight(
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    await seed(session_factory, fake_keitaro, 12)
+    await seed_created(session_factory, fake_keitaro, 12)
     in_flight = 0
     peak = 0
     saturated = asyncio.Event()

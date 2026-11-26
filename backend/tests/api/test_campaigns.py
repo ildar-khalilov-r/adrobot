@@ -13,7 +13,7 @@ from adrobot.config import Settings
 from adrobot.keitaro.client import KeitaroClient, build_http_client
 from adrobot.models import CreatedCampaign
 from adrobot.services.creator import CampaignSpec, create_campaign
-from tests.support import FakeKeitaro, make_client
+from tests.support import FakeKeitaro, make_client, seed
 
 VALID: dict[str, Any] = {
     "name": "Spring",
@@ -224,13 +224,10 @@ async def test_database_failure_deletes_the_keitaro_campaign(
     session_factory: async_sessionmaker[AsyncSession], fake_keitaro: FakeKeitaro, settings: Settings
 ) -> None:
     keitaro, _ = make_client(settings, fake_keitaro.handle)
-    async with session_factory() as session:
-        session.add(
-            CreatedCampaign(
-                keitaro_campaign_id=FakeKeitaro.CAMPAIGN_ID, created_at=datetime.now(UTC)
-            )
-        )
-        await session.commit()
+    await seed(
+        session_factory,
+        CreatedCampaign(keitaro_campaign_id=FakeKeitaro.CAMPAIGN_ID, created_at=datetime.now(UTC)),
+    )
 
     async with session_factory() as session:
         with pytest.raises(IntegrityError):

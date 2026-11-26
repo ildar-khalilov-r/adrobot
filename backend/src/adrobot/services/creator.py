@@ -49,8 +49,8 @@ async def create_campaign(
 ) -> CreationResult:
     """Create the campaign, then the geo stream above the offer stream (A5), then record it.
 
-    Any failure after the campaign exists deletes it (D5). The local row is added and committed
-    once, after every Keitaro call has succeeded (D16).
+    NOTE: any failure after the campaign exists deletes it (D5). The local row is added and
+    committed once, after every Keitaro call has succeeded (D16).
 
     IMPORTANT: raises `CampaignCreationError` naming the failed step. Any other failure after the
     campaign exists (a database error, a cancelled request) deletes it too and re-raises as is.

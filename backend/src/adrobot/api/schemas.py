@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from adrobot.errors import CreationStep
+from adrobot.errors import CreationStep, SaveStep
 
 PositiveId = Annotated[int, Field(gt=0)]
 
@@ -20,13 +20,13 @@ class FieldError(BaseModel):
 class ErrorBody(BaseModel):
     """Body of every error response.
 
-    `fields` is present only for validation failures, `step` only when a campaign creation step
-    failed.
+    NOTE: `fields` is present only for validation failures, `step` only when a campaign creation
+    or stream save step failed.
     """
 
     error: str
     fields: list[FieldError] | None = None
-    step: CreationStep | None = None
+    step: CreationStep | SaveStep | None = None
 
 
 class CreateCampaignRequest(BaseModel):
@@ -80,6 +80,96 @@ class CreatedCampaignsPage(BaseModel):
     total: int
     offset: int
     limit: int
+
+
+class CampaignSummary(BaseModel):
+    """A Keitaro campaign as the editor lists it."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    state: str
+
+
+class CampaignsPage(BaseModel):
+    """Body of `GET /api/campaigns`; Keitaro reports no total, so there is none."""
+
+    items: list[CampaignSummary]
+    offset: int
+    limit: int
+
+
+class StreamOfferView(BaseModel):
+    """An offer of a stream as Keitaro holds it.
+
+    NOTE: `pinned_share` is the value stored with the pin, set exactly when `pinned` is true; it
+    can differ from `share` when the stream was changed directly in Keitaro.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    offer_id: int
+    share: int
+    state: str
+    pinned: bool
+    pinned_share: int | None
+
+
+class RemovedOfferView(BaseModel):
+    """An offer removed through the editor and still in the stream's history."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    offer_id: int
+    removed_at: datetime
+
+
+class StreamView(BaseModel):
+    """A `landings` stream: its offers in Keitaro's order and its removed offers, newest first."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    position: int
+    state: str
+    offers: list[StreamOfferView]
+    removed: list[RemovedOfferView]
+
+
+class CampaignDetail(BaseModel):
+    """Body of `GET /api/campaigns/{id}`: the campaign and each of its `landings` streams."""
+
+    campaign: CampaignSummary
+    streams: list[StreamView]
+
+
+class DraftOfferIn(BaseModel):
+    """One offer of a draft; `share` is the client's computed share (D4), the pin when `pinned`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offer_id: PositiveId
+    share: Annotated[int, Field(ge=0, le=100)]
+    pinned: bool
+
+
+MAX_DRAFT_LIST = 500
+
+
+class SaveStreamRequest(BaseModel):
+    """Body of `PUT /api/streams/{id}/offers`: the full draft of one stream.
+
+    NOTE: `removed` are offers taken out in this draft (they get a history row);
+    `removed_completely` are offers whose history row the user also cleared.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    offers: Annotated[list[DraftOfferIn], Field(max_length=MAX_DRAFT_LIST)]
+    removed: Annotated[list[PositiveId], Field(max_length=MAX_DRAFT_LIST)] = []
+    removed_completely: Annotated[list[PositiveId], Field(max_length=MAX_DRAFT_LIST)] = []
 
 
 class Option(BaseModel):

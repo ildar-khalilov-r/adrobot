@@ -8,12 +8,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from adrobot.errors import KeitaroError
-from adrobot.keitaro.client import KeitaroClient
+from adrobot.keitaro.client import CAMPAIGN_NOT_FOUND, KeitaroClient, is_missing_resource
 from adrobot.models import CreatedCampaign
 
 MAX_IN_FLIGHT = 5
-NOT_FOUND = 404
-CAMPAIGN_NOT_FOUND = "Campaign not found"
 
 
 @dataclass(frozen=True)
@@ -68,7 +66,7 @@ async def list_created_campaigns(
             try:
                 campaign = await keitaro.get_campaign(record.keitaro_campaign_id)
             except KeitaroError as exc:
-                if exc.status != NOT_FOUND or exc.body != CAMPAIGN_NOT_FOUND:
+                if not is_missing_resource(exc, CAMPAIGN_NOT_FOUND):
                     return exc
                 return CreatedCampaignRow(
                     record.keitaro_campaign_id, created_at, None, None, deleted=True

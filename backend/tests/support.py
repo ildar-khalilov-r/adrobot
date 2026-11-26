@@ -2,16 +2,28 @@
 
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import cast
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from adrobot.config import Settings
+from adrobot.db import Base
 from adrobot.keitaro.client import KeitaroClient, build_http_client
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
 API_PREFIX = "/admin_api/v1/"
+
+NOW = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+
+async def seed(factory: async_sessionmaker[AsyncSession], *rows: Base) -> None:
+    """Persist `rows` in one committed transaction."""
+    async with factory() as session:
+        session.add_all(rows)
+        await session.commit()
 
 
 def make_client(settings: Settings, handler: Handler) -> tuple[KeitaroClient, list[httpx.Request]]:
@@ -45,6 +57,7 @@ class FakeKeitaro:
         self.deleted_campaign_ids: list[int] = []
         self.malformed: set[str] = set()
         self.campaigns: dict[int, dict[str, object]] = {}
+        self.streams: dict[int, list[dict[str, object]]] = {}
 
     def add_campaign(self, campaign_id: int, name: str, state: str = "active") -> None:
         """Make `GET campaigns/<id>` answer with this campaign; unknown ids answer 404."""
@@ -57,6 +70,52 @@ class FakeKeitaro:
             "domain_id": None,
             "domain": None,
         }
+
+    def add_stream(
+        self,
+        campaign_id: int,
+        stream_id: int,
+        offers: list[tuple[int, int]] | None = None,
+        schema: str = "landings",
+        position: int = 1,
+    ) -> None:
+        """Add a stream to `GET campaigns/<id>/streams`; `offers` are `(offer_id, share)` pairs."""
+        entries = [
+            {
+                "id": stream_id * 100 + index,
+                "stream_id": stream_id,
+                "offer_id": offer_id,
+                "state": "active",
+                "share": share,
+            }
+            for index, (offer_id, share) in enumerate(offers or [])
+        ]
+        self.streams.setdefault(campaign_id, []).append(
+            {
+                "id": stream_id,
+                "name": f"Stream {stream_id}",
+                "campaign_id": campaign_id,
+                "position": position,
+                "state": "active",
+                "type": "regular",
+                "schema": schema,
+                "offers": entries,
+            }
+        )
+
+    def set_offer_state(self, stream_id: int, offer_id: int, state: str) -> None:
+        """Set the state of one offer entry of a stream added with `add_stream`."""
+        for streams in self.streams.values():
+            for stream in streams:
+                if stream["id"] == stream_id:
+                    for entry in cast(list[dict[str, object]], stream["offers"]):
+                        if entry["offer_id"] == offer_id:
+                            entry["state"] = state
+
+    def offers_sent(self, stream_id: int) -> list[dict[str, object]]:
+        """The offer entries of the last `PUT streams/<id>`."""
+        body = self.bodies[f"PUT streams/{stream_id}"]
+        return cast(list[dict[str, object]], body["offers"])
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix(API_PREFIX)
@@ -76,12 +135,42 @@ class FakeKeitaro:
         if label == "delete_campaign":
             self.deleted_campaign_ids.append(int(path.removeprefix("campaigns/")))
             return httpx.Response(204)
+        if label == "GET campaigns" and self.campaigns:
+            return httpx.Response(200, json=self._campaign_page(request))
+        if label.startswith("GET campaigns/") and path.endswith("/streams"):
+            campaign_id = int(path.removeprefix("campaigns/").removesuffix("/streams"))
+            return httpx.Response(200, json=self.streams.get(campaign_id, []))
         if label.startswith("GET campaigns/") and path.removeprefix("campaigns/").isdigit():
             campaign_id = int(path.removeprefix("campaigns/"))
             if campaign_id not in self.campaigns:
                 return httpx.Response(404, json={"error": "Campaign not found"})
             return httpx.Response(200, json=self.campaigns[campaign_id])
+        if path.startswith("streams/") and request.method in ("GET", "PUT"):
+            return self._stream_by_id(int(path.removeprefix("streams/")), request.method, body)
         return httpx.Response(200, json=self.lists.get(path, []))
+
+    def _stream_by_id(self, stream_id: int, method: str, body: dict[str, object]) -> httpx.Response:
+        """`GET`/`PUT streams/<id>` over the streams from `add_stream`; `PUT` keeps the rest."""
+        stream = next(
+            (s for streams in self.streams.values() for s in streams if s["id"] == stream_id),
+            None,
+        )
+        if stream is None:
+            return httpx.Response(404, json={"error": "Stream not found"})
+        if method == "PUT":
+            entries = cast(list[dict[str, object]], body.get("offers") or [])
+            stream["offers"] = [
+                {**entry, "id": stream_id * 100 + index, "stream_id": stream_id}
+                for index, entry in enumerate(entries)
+            ]
+        return httpx.Response(200, json=stream)
+
+    def _campaign_page(self, request: httpx.Request) -> list[dict[str, object]]:
+        """Campaigns newest id first, cut by the request's `offset` and `limit`."""
+        offset = int(request.url.params.get("offset", 0))
+        limit = int(request.url.params.get("limit", len(self.campaigns)))
+        ordered = [self.campaigns[i] for i in sorted(self.campaigns, reverse=True)]
+        return ordered[offset : offset + limit]
 
     @staticmethod
     def _label(method: str, path: str, body: dict[str, object]) -> str:

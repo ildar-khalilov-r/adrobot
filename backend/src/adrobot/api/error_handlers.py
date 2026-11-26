@@ -10,11 +10,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from adrobot.api.schemas import ErrorBody, FieldError
 from adrobot.errors import (
-    CampaignCreationError,
     ConflictError,
     DomainError,
     InvalidInputError,
     KeitaroError,
+    KeitaroStepError,
     NotFoundError,
 )
 
@@ -44,9 +44,9 @@ def domain_error_handler(status: int) -> Callable[[Request, Exception], Awaitabl
     return handle
 
 
-async def handle_campaign_creation_error(_request: Request, exc: Exception) -> JSONResponse:
-    """Render a failed creation step as 502, naming the step in `step` and in the message."""
-    assert isinstance(exc, CampaignCreationError)
+async def handle_keitaro_step_error(_request: Request, exc: Exception) -> JSONResponse:
+    """Render a failed Keitaro step as 502, naming the step in `step` and in the message."""
+    assert isinstance(exc, KeitaroStepError)
     return render(502, ErrorBody(error=str(exc), step=exc.step))
 
 
@@ -79,7 +79,7 @@ def register_error_handlers(app: FastAPI) -> None:
     """Attach every error handler to `app`; Starlette picks the nearest class in the MRO."""
     for kind, status in STATUS_BY_ERROR.items():
         app.add_exception_handler(kind, domain_error_handler(status))
-    app.add_exception_handler(CampaignCreationError, handle_campaign_creation_error)
+    app.add_exception_handler(KeitaroStepError, handle_keitaro_step_error)
     app.add_exception_handler(DomainError, handle_unmapped_domain_error)
     app.add_exception_handler(RequestValidationError, handle_validation_error)
     app.add_exception_handler(StarletteHTTPException, handle_http_exception)
