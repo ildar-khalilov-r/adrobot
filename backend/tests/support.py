@@ -29,7 +29,8 @@ def make_client(settings: Settings, handler: Handler) -> tuple[KeitaroClient, li
 class FakeKeitaro:
     """A tiny in-memory Keitaro: records labelled calls and fails the ones in `failures`.
 
-    Labels: `campaign`, `geo_stream`, `offer_stream`, `delete_campaign`, else `METHOD path`.
+    Labels: `campaign`, `geo_stream`, `offer_stream`, `delete_campaign`, else `METHOD path`
+    (so `GET campaigns/5` can be failed by label).
     """
 
     CAMPAIGN_ID = 77
@@ -43,6 +44,19 @@ class FakeKeitaro:
         self.lists: dict[str, list[dict[str, object]]] = {}
         self.deleted_campaign_ids: list[int] = []
         self.malformed: set[str] = set()
+        self.campaigns: dict[int, dict[str, object]] = {}
+
+    def add_campaign(self, campaign_id: int, name: str, state: str = "active") -> None:
+        """Make `GET campaigns/<id>` answer with this campaign; unknown ids answer 404."""
+        self.campaigns[campaign_id] = {
+            "id": campaign_id,
+            "name": name,
+            "state": state,
+            "group_id": 1,
+            "traffic_source_id": 1,
+            "domain_id": None,
+            "domain": None,
+        }
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix(API_PREFIX)
@@ -62,6 +76,11 @@ class FakeKeitaro:
         if label == "delete_campaign":
             self.deleted_campaign_ids.append(int(path.removeprefix("campaigns/")))
             return httpx.Response(204)
+        if label.startswith("GET campaigns/") and path.removeprefix("campaigns/").isdigit():
+            campaign_id = int(path.removeprefix("campaigns/"))
+            if campaign_id not in self.campaigns:
+                return httpx.Response(404, json={"error": "Campaign not found"})
+            return httpx.Response(200, json=self.campaigns[campaign_id])
         return httpx.Response(200, json=self.lists.get(path, []))
 
     @staticmethod

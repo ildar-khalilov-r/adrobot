@@ -2,10 +2,9 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime
 from sqlalchemy.orm import Mapped, mapped_column
 
-from adrobot.db import Base
+from adrobot.db import Base, UTCDateTime
 
 
 class CreatedCampaign(Base):
@@ -15,4 +14,4 @@ class CreatedCampaign(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     keitaro_campaign_id: Mapped[int] = mapped_column(unique=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime())
