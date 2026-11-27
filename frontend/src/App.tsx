@@ -1,13 +1,13 @@
-import { NavLink, Route, Routes } from "react-router-dom";
+import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 
 import { useHealth } from "@/api/client";
 import { QueryBoundary } from "@/components/StateViews";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { CampaignListPage } from "@/routes/CampaignListPage";
-import { CreatedCampaignsPage } from "@/routes/CreatedCampaignsPage";
 import { CreatorPage } from "@/routes/CreatorPage";
 import { EditorPage } from "@/routes/EditorPage";
+import { EDITOR_ROUTE } from "@/routes/paths";
 
 function HealthBadge() {
   const query = useHealth();
@@ -46,18 +46,15 @@ export function App() {
         <nav className="flex gap-1">
           <NavItem to="/creator">Creator</NavItem>
           <NavItem to="/campaigns">Campaigns</NavItem>
-          <NavItem to="/created">Created</NavItem>
-          <NavItem to="/editor">Editor</NavItem>
         </nav>
         <HealthBadge />
       </header>
       <main className="mx-auto max-w-3xl p-6">
         <Routes>
-          <Route path="/" element={<CampaignListPage />} />
+          <Route path="/" element={<Navigate to="/campaigns" replace />} />
           <Route path="/creator" element={<CreatorPage />} />
           <Route path="/campaigns" element={<CampaignListPage />} />
-          <Route path="/created" element={<CreatedCampaignsPage />} />
-          <Route path="/editor" element={<EditorPage />} />
+          <Route path={EDITOR_ROUTE} element={<EditorPage />} />
         </Routes>
       </main>
     </>

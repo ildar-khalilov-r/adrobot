@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 from httpx import AsyncClient, Response
 from sqlalchemy import select
@@ -14,15 +16,19 @@ def offer(offer_id: int, share: int, pinned: bool = False) -> dict[str, object]:
     return {"offer_id": offer_id, "share": share, "pinned": pinned}
 
 
+def gone(offer_id: int, pinned_share: int | None = None) -> dict[str, object]:
+    return {"offer_id": offer_id, "pinned_share": pinned_share}
+
+
 async def save(
     client: AsyncClient,
     offers: list[dict[str, object]],
-    removed: list[int] | None = None,
+    removed: list[int | dict[str, object]] | None = None,
     removed_completely: list[int] | None = None,
 ) -> Response:
     body = {
         "offers": offers,
-        "removed": removed or [],
+        "removed": [gone(r) if isinstance(r, int) else r for r in removed or []],
         "removed_completely": removed_completely or [],
     }
     return await client.put(URL, json=body)
@@ -38,6 +44,14 @@ async def history(factory: async_sessionmaker[AsyncSession]) -> set[int]:
     async with factory() as session:
         rows = await session.scalars(select(RemovedOffer).where(RemovedOffer.stream_id == 50))
         return {row.offer_id for row in rows}
+
+
+async def history_rows(
+    factory: async_sessionmaker[AsyncSession],
+) -> dict[int, tuple[datetime, str, int | None]]:
+    async with factory() as session:
+        rows = await session.scalars(select(RemovedOffer).where(RemovedOffer.stream_id == 50))
+        return {row.offer_id: (row.removed_at, row.origin, row.pinned_share) for row in rows}
 
 
 def seed_stream(fake: FakeKeitaro) -> None:
@@ -241,20 +255,86 @@ async def test_removed_completely_beats_removed_for_the_same_id(
     assert await history(session_factory) == set()
 
 
-async def test_repeated_removal_updates_removed_at(
+async def test_repeated_removal_keeps_removed_at_and_origin_and_takes_the_new_pin(
     client: AsyncClient,
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     seed_stream(fake_keitaro)
-    await seed(session_factory, RemovedOffer(stream_id=50, offer_id=2, removed_at=NOW))
+    await seed(
+        session_factory,
+        RemovedOffer(stream_id=50, offer_id=2, removed_at=NOW, origin="keitaro", pinned_share=10),
+    )
 
-    response = await save(client, [offer(1, 100)], removed=[2])
+    response = await save(client, [offer(1, 100)], removed=[gone(2, 25)])
 
     assert response.status_code == 200
-    async with session_factory() as session:
-        rows = (await session.scalars(select(RemovedOffer))).all()
-    assert [(row.offer_id, row.removed_at > NOW) for row in rows] == [(2, True)]
+    assert await history_rows(session_factory) == {2: (NOW, "keitaro", 25)}
+
+
+async def test_removing_a_pinned_offer_stores_its_share(
+    client: AsyncClient,
+    fake_keitaro: FakeKeitaro,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    seed_stream(fake_keitaro)
+
+    response = await save(client, [offer(1, 100)], removed=[gone(2, 30)])
+
+    assert response.status_code == 200
+    assert response.json()["removed"][0]["pinned_share"] == 30
+    rows = await history_rows(session_factory)
+    assert [(k, v[1:]) for k, v in rows.items()] == [(2, ("editor", 30))]
+
+
+async def test_removing_an_unpinned_offer_stores_null(
+    client: AsyncClient,
+    fake_keitaro: FakeKeitaro,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    seed_stream(fake_keitaro)
+
+    response = await save(client, [offer(1, 100)], removed=[gone(2)])
+
+    assert response.json()["removed"][0]["pinned_share"] is None
+    assert {k: v[2] for k, v in (await history_rows(session_factory)).items()} == {2: None}
+
+
+async def test_a_pinned_share_of_zero_is_kept_not_taken_for_unpinned(
+    client: AsyncClient,
+    fake_keitaro: FakeKeitaro,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    seed_stream(fake_keitaro)
+
+    await save(client, [offer(1, 100)], removed=[gone(2, 0)])
+
+    assert {k: v[2] for k, v in (await history_rows(session_factory)).items()} == {2: 0}
+
+
+@pytest.mark.parametrize("pinned_share", [-1, 101])
+async def test_a_removed_pinned_share_outside_0_to_100_is_a_schema_422(
+    client: AsyncClient,
+    fake_keitaro: FakeKeitaro,
+    session_factory: async_sessionmaker[AsyncSession],
+    pinned_share: int,
+) -> None:
+    seed_stream(fake_keitaro)
+
+    response = await save(client, [offer(1, 100)], removed=[gone(2, pinned_share)])
+
+    assert response.status_code == 422
+    assert response.json()["fields"]
+    assert fake_keitaro.calls == []
+    assert await history(session_factory) == set()
+
+
+async def test_a_bare_id_in_removed_is_422(client: AsyncClient, fake_keitaro: FakeKeitaro) -> None:
+    seed_stream(fake_keitaro)
+
+    response = await client.put(URL, json={"offers": [offer(1, 100)], "removed": [2]})
+
+    assert response.status_code == 422
 
 
 async def test_removing_an_offer_the_stream_never_had_is_422(

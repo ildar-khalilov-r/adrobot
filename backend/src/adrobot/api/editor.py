@@ -19,7 +19,7 @@ from adrobot.api.schemas import (
 from adrobot.keitaro.client import KeitaroClient
 from adrobot.services.editor import get_campaign_state, list_campaigns
 from adrobot.services.shares import DraftOffer
-from adrobot.services.stream_save import StreamDraft, save_stream
+from adrobot.services.stream_save import RemovedDraftOffer, StreamDraft, save_stream
 
 router = APIRouter(prefix="/api", tags=["editor"])
 
@@ -83,7 +83,7 @@ async def save_stream_route(
     """Save a stream's full draft to Keitaro, with its pins and removal history."""
     draft = StreamDraft(
         offers=[DraftOffer(o.offer_id, o.share, o.pinned) for o in body.offers],
-        removed=body.removed,
+        removed=[RemovedDraftOffer(o.offer_id, o.pinned_share) for o in body.removed],
         removed_completely=body.removed_completely,
     )
     state = await save_stream(session, keitaro, stream_id, draft)

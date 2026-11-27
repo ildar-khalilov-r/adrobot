@@ -38,7 +38,7 @@ export function ErrorMessage({
         </ul>
       )}
       {onRetry && (
-        <Button variant="outline" size="sm" onClick={onRetry}>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
           Retry
         </Button>
       )}

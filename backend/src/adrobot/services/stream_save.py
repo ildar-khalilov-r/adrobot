@@ -8,6 +8,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from adrobot.db import upsert_by_stream_offer
 from adrobot.errors import (
     ConflictError,
     InvalidInputError,
@@ -17,11 +18,20 @@ from adrobot.errors import (
 )
 from adrobot.keitaro.client import STREAM_NOT_FOUND, KeitaroClient, is_missing_resource
 from adrobot.keitaro.models import OfferEntryIn, Stream
-from adrobot.models import RemovedOffer, StreamOfferPin
+from adrobot.models import EDITOR_ORIGIN, RemovedOffer, StreamOfferPin
 from adrobot.services.editor import LANDINGS, StreamState, stream_states
+from adrobot.services.seen_offers import set_seen
 from adrobot.services.shares import DraftOffer, validate_draft
 
 NEW_OFFER_STATE = "active"
+
+
+@dataclass(frozen=True)
+class RemovedDraftOffer:
+    """An offer taken out in a draft, with the share it was pinned at then (None if unpinned)."""
+
+    offer_id: int
+    pinned_share: int | None
 
 
 @dataclass(frozen=True)
@@ -29,12 +39,16 @@ class StreamDraft:
     """The full desired offer list of a stream plus the history the user changed."""
 
     offers: Sequence[DraftOffer]
-    removed: Sequence[int]
+    removed: Sequence[RemovedDraftOffer]
     removed_completely: Sequence[int]
 
     @property
     def live_ids(self) -> set[int]:
         return {offer.offer_id for offer in self.offers}
+
+    @property
+    def removed_ids(self) -> set[int]:
+        return {offer.offer_id for offer in self.removed}
 
 
 def build_entries(draft: Sequence[DraftOffer], current: Stream) -> list[OfferEntryIn]:
@@ -70,7 +84,7 @@ async def save_stream(
     built after the commit, so a failing read-back cannot undo a save Keitaro already holds.
     """
     validate_draft(draft.offers)
-    overlap = sorted(draft.live_ids.intersection(draft.removed))
+    overlap = sorted(draft.live_ids.intersection(draft.removed_ids))
     if overlap:
         raise InvalidInputError(f"Offers cannot be both in the stream and removed: {overlap}")
     current = await _read_stream(keitaro, stream_id)
@@ -95,7 +109,7 @@ async def _check_removed_ids(keitaro: KeitaroClient, current: Stream, draft: Str
     IMPORTANT: an id missing from the stream but known to Keitaro is accepted, so retrying a save
     whose `PUT` Keitaro applied but whose response was lost records the history instead of 422.
     """
-    absent = set(draft.removed) - {entry.offer_id for entry in current.offers}
+    absent = draft.removed_ids - {entry.offer_id for entry in current.offers}
     if not absent:
         return
     try:
@@ -120,7 +134,14 @@ async def _read_stream(keitaro: KeitaroClient, stream_id: int) -> Stream:
 
 
 async def _stage(session: AsyncSession, stream_id: int, draft: StreamDraft) -> None:
-    """Make pins and history match the draft inside the open transaction; never commits."""
+    """Make pins, history and seen offers match the draft in the open transaction; never commits.
+
+    NOTE: the seen offers become the saved list, so an offer removed here, or removed completely,
+    is never taken for a removal made in Keitaro.
+
+    IMPORTANT: a history row that already exists keeps its `removed_at` and `origin`; only its
+    `pinned_share` follows the draft, which knows the pin at the moment of removal.
+    """
     pinned = [offer for offer in draft.offers if offer.pinned]
     await session.execute(
         delete(StreamOfferPin).where(
@@ -128,18 +149,37 @@ async def _stage(session: AsyncSession, stream_id: int, draft: StreamDraft) -> N
             StreamOfferPin.offer_id.not_in([offer.offer_id for offer in pinned]),
         )
     )
-    for offer in pinned:
-        await session.merge(
-            StreamOfferPin(stream_id=stream_id, offer_id=offer.offer_id, share=offer.share)
-        )
+    await upsert_by_stream_offer(
+        session,
+        StreamOfferPin,
+        [
+            {"stream_id": stream_id, "offer_id": offer.offer_id, "share": offer.share}
+            for offer in pinned
+        ],
+        lambda excluded: {"share": excluded.share},
+    )
     cleared = draft.live_ids.union(draft.removed_completely)
     await session.execute(
         delete(RemovedOffer).where(
             RemovedOffer.stream_id == stream_id, RemovedOffer.offer_id.in_(cleared)
         )
     )
-    removed_at = datetime.now(UTC)
-    for offer_id in set(draft.removed) - cleared:
-        await session.merge(
-            RemovedOffer(stream_id=stream_id, offer_id=offer_id, removed_at=removed_at)
-        )
+    now = datetime.now(UTC)
+    removed = {offer.offer_id: offer.pinned_share for offer in draft.removed}
+    await upsert_by_stream_offer(
+        session,
+        RemovedOffer,
+        [
+            {
+                "stream_id": stream_id,
+                "offer_id": offer_id,
+                "removed_at": now,
+                "origin": EDITOR_ORIGIN,
+                "pinned_share": pinned_share,
+            }
+            for offer_id, pinned_share in removed.items()
+            if offer_id not in cleared
+        ],
+        lambda excluded: {"pinned_share": excluded.pinned_share},
+    )
+    await set_seen(session, stream_id, draft.live_ids, now)

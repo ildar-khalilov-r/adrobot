@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from adrobot.config import Settings
 from adrobot.keitaro.client import KeitaroClient, build_http_client
-from adrobot.models import CreatedCampaign
+from adrobot.models import CreatedCampaign, StreamSeenOffer
 from adrobot.services.creator import CampaignSpec, create_campaign
 from tests.support import FakeKeitaro, make_client, seed
 
@@ -59,6 +59,10 @@ async def test_create_makes_campaign_then_geo_stream_then_offer_stream(
     offers = fake_keitaro.bodies["offer_stream"]
     assert (offers["type"], offers["schema"]) == ("default", "landings")
     assert offers["offers"] == [{"offer_id": 18001, "share": 100, "state": "active"}]
+
+    async with session_factory() as session:
+        seen = (await session.scalars(select(StreamSeenOffer))).all()
+    assert [(s.stream_id, s.offer_id) for s in seen] == [(FakeKeitaro.OFFER_STREAM_ID, 18001)]
 
     (row,) = await saved_rows(session_factory)
     assert row.keitaro_campaign_id == FakeKeitaro.CAMPAIGN_ID

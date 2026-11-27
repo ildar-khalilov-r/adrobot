@@ -98,7 +98,7 @@ async def test_several_landings_streams_each_get_their_own_pins_and_history(
         session_factory,
         StreamOfferPin(stream_id=50, offer_id=1, share=60),
         RemovedOffer(stream_id=50, offer_id=9, removed_at=NOW),
-        RemovedOffer(stream_id=52, offer_id=8, removed_at=NOW),
+        RemovedOffer(stream_id=52, offer_id=8, removed_at=NOW, pinned_share=35),
     )
 
     response = await client.get("/api/campaigns/5")
@@ -109,9 +109,16 @@ async def test_several_landings_streams_each_get_their_own_pins_and_history(
         (1, True, 60),
         (2, False, None),
     ]
-    assert first["removed"] == [{"offer_id": 9, "removed_at": "2026-11-20T10:00:00Z"}]
+    assert first["removed"] == [
+        {
+            "offer_id": 9,
+            "removed_at": "2026-11-20T10:00:00Z",
+            "origin": "editor",
+            "pinned_share": None,
+        }
+    ]
     assert second["offers"][0]["pinned"] is False
-    assert [r["offer_id"] for r in second["removed"]] == [8]
+    assert [(r["offer_id"], r["pinned_share"]) for r in second["removed"]] == [(8, 35)]
 
 
 async def test_removed_offers_are_newest_first(

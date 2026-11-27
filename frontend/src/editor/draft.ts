@@ -1,5 +1,6 @@
 import type {
-  RemovedOfferView,
+  OfferOption,
+  RemovalOrigin,
   SaveStreamRequest,
   StreamView,
 } from "@/api/client";
@@ -15,10 +16,33 @@ export interface DraftOffer {
   pin: number | null;
 }
 
-/** A removed offer; `removedAt` is null while the removal is only in this draft. */
+/**
+ * A removed offer; `removedAt` is null while the removal is only in this draft.
+ *
+ * NOTE: `pinnedShare` is the offer's pin when it was removed, or null if it was unpinned; bringing it
+ * back restores that pin, and null rejoins the even split.
+ */
 export interface DraftRemoved {
   offerId: number;
   removedAt: string | null;
+  origin: RemovalOrigin;
+  pinnedShare: number | null;
+}
+
+/**
+ * Why an offer of the history cannot be brought back, or null when it can.
+ *
+ * NOTE: `offers` is undefined while the offer list is loading or has failed; the offer is then
+ * assumed to exist and the backend's validation is the guard.
+ */
+export function bringBackProblem(
+  offers: OfferOption[] | undefined,
+  offerId: number,
+): string | null {
+  if (offers === undefined || offers.some((offer) => offer.id === offerId)) {
+    return null;
+  }
+  return "Offer no longer exists in Keitaro";
 }
 
 /**
@@ -72,6 +96,8 @@ export function createDraft(saved: SavedStream): Draft {
       saved.removed.map((entry) => ({
         offerId: entry.offer_id,
         removedAt: entry.removed_at,
+        origin: entry.origin,
+        pinnedShare: entry.pinned_share,
       })),
     ),
   };
@@ -89,6 +115,12 @@ export function draftRows(draft: Draft): DraftRow[] {
 
 export function draftTotal(rows: DraftRow[]): number {
   return rows.reduce((sum, row) => sum + row.share, 0);
+}
+
+/** Whether `entry` is new in the draft or its pin differs from the saved history entry. */
+function removalChanged(draft: Draft, entry: DraftRemoved): boolean {
+  const was = draft.saved.removed.find((e) => e.offer_id === entry.offerId);
+  return was === undefined || was.pinned_share !== entry.pinnedShare;
 }
 
 /**
@@ -111,10 +143,9 @@ export function isDirty(draft: Draft, rows = draftRows(draft)): boolean {
       (was.pinned ? was.pinned_share : null) !== offer.pin
     );
   });
-  const savedRemoved = new Set(draft.saved.removed.map((e) => e.offer_id));
   const sameRemoved =
-    draft.removed.length === savedRemoved.size &&
-    draft.removed.every((entry) => savedRemoved.has(entry.offerId));
+    draft.removed.length === draft.saved.removed.length &&
+    draft.removed.every((entry) => !removalChanged(draft, entry));
   return changedOffer || !sameRemoved;
 }
 
@@ -139,8 +170,11 @@ export function toSaveRequest(draft: Draft): SaveStreamRequest {
       pinned: row.pinned,
     })),
     removed: draft.removed
-      .filter((entry) => entry.removedAt === null)
-      .map((entry) => entry.offerId),
+      .filter((entry) => removalChanged(draft, entry))
+      .map((entry) => ({
+        offer_id: entry.offerId,
+        pinned_share: entry.pinnedShare,
+      })),
     removed_completely: removedCompletely(draft),
   };
 }
@@ -181,40 +215,69 @@ function mapOffer(
   };
 }
 
-/** Rejoins the stream unpinned (D10); an offer already in the stream is left alone (A2). */
+/**
+ * Rejoins the stream; an offer already in the stream is left alone (A2).
+ *
+ * IMPORTANT: an offer with a removed entry comes back pinned at the entry's `pinnedShare`, even if
+ * the pinned total then goes over 100: the share rule's validation blocks Save, nothing is changed
+ * silently. Any other offer, and a removed one with a null `pinnedShare`, joins the even split.
+ */
 function join(draft: Draft, offerId: number): Draft {
   if (draft.offers.some((offer) => offer.offerId === offerId)) {
     return draft;
   }
+  const entry = findRemoved(draft, offerId);
   return {
     ...draft,
-    offers: [...draft.offers, { offerId, pin: null }],
-    removed: draft.removed.filter((entry) => entry.offerId !== offerId),
+    offers: [...draft.offers, { offerId, pin: entry?.pinnedShare ?? null }],
+    removed: draft.removed.filter((removed) => removed.offerId !== offerId),
   };
 }
 
-function leave(draft: Draft, offerId: number): Draft {
-  if (!draft.offers.some((offer) => offer.offerId === offerId)) {
-    return draft;
-  }
-  const original: RemovedOfferView | undefined = draft.saved.removed.find(
+function findRemoved(draft: Draft, offerId: number): DraftRemoved | undefined {
+  return draft.removed.find((entry) => entry.offerId === offerId);
+}
+
+/**
+ * The history entry for an offer leaving the stream, or null when it leaves no history.
+ *
+ * NOTE: an offer brought back from the saved history and removed again keeps its saved timestamp,
+ * so the round trip leaves the draft clean; an offer added in this draft and removed again leaves no history.
+ */
+function removalEntry(
+  draft: Draft,
+  offerId: number,
+  pinnedShare: number | null,
+): DraftRemoved | null {
+  const original = draft.saved.removed.find(
     (entry) => entry.offer_id === offerId,
   );
-  const wasSaved = draft.saved.offers.some(
-    (offer) => offer.offer_id === offerId,
-  );
-  // NOTE: an offer brought back from the saved history and removed again keeps its saved timestamp,
-  // so the round trip leaves the draft clean; an offer added in this draft and removed again leaves no history.
-  const entries: DraftRemoved[] =
-    original !== undefined
-      ? [{ offerId, removedAt: original.removed_at }]
-      : wasSaved
-        ? [{ offerId, removedAt: null }]
-        : [];
+  if (original !== undefined) {
+    return {
+      offerId,
+      removedAt: original.removed_at,
+      origin: original.origin,
+      pinnedShare,
+    };
+  }
+  if (draft.saved.offers.some((offer) => offer.offer_id === offerId)) {
+    return { offerId, removedAt: null, origin: "editor", pinnedShare };
+  }
+  return null;
+}
+
+function leave(draft: Draft, offerId: number): Draft {
+  const leaving = draft.offers.find((offer) => offer.offerId === offerId);
+  if (leaving === undefined) {
+    return draft;
+  }
+  const entry = removalEntry(draft, offerId, leaving.pin);
   return {
     ...draft,
     offers: draft.offers.filter((offer) => offer.offerId !== offerId),
-    removed: sortRemoved([...draft.removed, ...entries]),
+    removed: sortRemoved(
+      entry === null ? draft.removed : [...draft.removed, entry],
+    ),
   };
 }
 
@@ -223,9 +286,9 @@ export function draftReducer(draft: Draft, action: DraftAction): Draft {
     case "add":
       return join(draft, action.offerId);
     case "bringBack":
-      return draft.removed.some((entry) => entry.offerId === action.offerId)
-        ? join(draft, action.offerId)
-        : draft;
+      return findRemoved(draft, action.offerId) === undefined
+        ? draft
+        : join(draft, action.offerId);
     case "remove":
       return leave(draft, action.offerId);
     case "pin": {

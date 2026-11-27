@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiGet, apiPost } from "./client";
+import {
+  ApiError,
+  apiGet,
+  apiPost,
+  describeFailure,
+  failureKind,
+} from "./client";
 
 function stubFetch(response: Response | Error) {
   const fetchMock = vi.fn<typeof fetch>(() =>
@@ -108,5 +114,45 @@ describe("apiGet", () => {
       status: 0,
       message: "Cannot reach the server",
     });
+  });
+});
+
+describe("failureKind", () => {
+  it("is keitaro for a response with an ErrorBody", async () => {
+    stubFetch(Response.json({ error: "boom" }, { status: 502 }));
+    const failure = await apiGet("/offers").catch((error: unknown) => error);
+    expect(failureKind(failure as Error)).toBe("keitaro");
+  });
+
+  it("is server for an ErrorBody 500", async () => {
+    stubFetch(Response.json({ error: "Internal error" }, { status: 500 }));
+    const failure = await apiGet("/offers").catch((error: unknown) => error);
+    expect(failureKind(failure as Error)).toBe("server");
+  });
+
+  it("is server for a network failure, a proxy page and a foreign error", async () => {
+    stubFetch(new TypeError("Failed to fetch"));
+    const network = await apiGet("/offers").catch((error: unknown) => error);
+    stubFetch(new Response("<html></html>", { status: 502 }));
+    const proxy = await apiGet("/offers").catch((error: unknown) => error);
+    expect(failureKind(network as Error)).toBe("server");
+    expect(failureKind(proxy as Error)).toBe("server");
+    expect(failureKind(new Error("x"))).toBe("server");
+  });
+});
+
+describe("describeFailure", () => {
+  const keitaro = new ApiError(502, "down", { hasBody: true });
+
+  it("words a Keitaro failure with its message", () => {
+    expect(describeFailure([keitaro]).message).toBe(
+      "Keitaro is unreachable: down",
+    );
+  });
+
+  it("lets the server variant win over Keitaro", () => {
+    expect(describeFailure([keitaro, new ApiError(0, "x")]).message).toBe(
+      "Cannot reach the Adrobot server",
+    );
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 
 import { useCampaign } from "@/api/client";
 import { StreamEditor } from "@/editor/StreamEditor";
@@ -8,9 +8,9 @@ import { QueryBoundary } from "@/components/StateViews";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TextLink } from "@/components/ui/text-link";
 
-/** The id in `?campaign=`, or null when it is missing or not a positive integer. */
-export function parseCampaignId(value: string | null): number | null {
-  if (value === null || !/^[1-9]\d*$/.test(value)) {
+/** The id from the route's `:id`, or null when it is not a positive integer. */
+export function parseCampaignId(value: string): number | null {
+  if (!/^[1-9]\d*$/.test(value)) {
     return null;
   }
   const id = Number(value);
@@ -61,8 +61,7 @@ function CampaignEditor({ campaignId }: { campaignId: number }) {
 }
 
 export function EditorPage() {
-  const [params] = useSearchParams();
-  const raw = params.get("campaign");
+  const { id: raw = "" } = useParams();
   const campaignId = parseCampaignId(raw);
 
   return (
@@ -71,9 +70,7 @@ export function EditorPage() {
       {campaignId === null ? (
         <Alert>
           <AlertDescription>
-            {raw === null
-              ? "No campaign selected. "
-              : `“${raw}” is not a valid campaign id. `}
+            “{raw}” is not a valid campaign id.{" "}
             <TextLink to="/campaigns">
               Choose one from the campaigns list
             </TextLink>

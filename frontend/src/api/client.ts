@@ -104,10 +104,14 @@ export interface StreamOfferView {
   pinned_share: number | null;
 }
 
+export type RemovalOrigin = "editor" | "keitaro";
+
 /** Mirrors `RemovedOfferView`; `removed_at` is an ISO 8601 UTC string. */
 export interface RemovedOfferView {
   offer_id: number;
   removed_at: string;
+  origin: RemovalOrigin;
+  pinned_share: number | null;
 }
 
 /** Mirrors `StreamView`: a `landings` stream, its removed offers newest first. */
@@ -133,10 +137,16 @@ export interface DraftOfferIn {
   pinned: boolean;
 }
 
-/** Mirrors `SaveStreamRequest`; each list holds at most 500 ids. */
+/** Mirrors `RemovedOfferIn`; `pinned_share` is the pin at the moment of removal, null if unpinned. */
+export interface RemovedOfferIn {
+  offer_id: number;
+  pinned_share: number | null;
+}
+
+/** Mirrors `SaveStreamRequest`; each list holds at most 500 entries. */
 export interface SaveStreamRequest {
   offers: DraftOfferIn[];
-  removed: number[];
+  removed: RemovedOfferIn[];
   removed_completely: number[];
 }
 
@@ -144,19 +154,51 @@ export class ApiError extends Error {
   readonly status: number;
   readonly fields: FieldError[];
   readonly step: KeitaroStep | undefined;
+  readonly hasBody: boolean;
 
+  /** `hasBody` is true when the response carried an `ErrorBody`, i.e. the Adrobot backend answered. */
   constructor(
     status: number,
     message: string,
-    fields: FieldError[] = [],
-    step?: KeitaroStep,
+    options: {
+      fields?: FieldError[];
+      step?: KeitaroStep;
+      hasBody?: boolean;
+    } = {},
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
-    this.fields = fields;
-    this.step = step;
+    this.fields = options.fields ?? [];
+    this.step = options.step;
+    this.hasBody = options.hasBody ?? false;
   }
+}
+
+export type FailureKind = "server" | "keitaro";
+
+/**
+ * Only a 502 with an `ErrorBody` is Keitaro's failure relayed by the backend.
+ *
+ * NOTE: everything else (network error, proxy error page, our own 5xx) counts as the server being unreachable.
+ */
+export function failureKind(error: Error): FailureKind {
+  return error instanceof ApiError && error.hasBody && error.status === 502
+    ? "keitaro"
+    : "server";
+}
+
+/** Collapses several lookup errors into one: "server" wins over "keitaro". */
+export function describeFailure(errors: Error[]): ApiError {
+  const server = errors.some((error) => failureKind(error) === "server");
+  if (server || errors.length === 0) {
+    return new ApiError(0, "Cannot reach the Adrobot server");
+  }
+  return new ApiError(
+    502,
+    `Keitaro is unreachable: ${errors[0]?.message ?? "unknown error"}`,
+    { hasBody: true },
+  );
 }
 
 const API_BASE = "/api";
@@ -176,7 +218,11 @@ async function toApiError(response: Response): Promise<ApiError> {
   try {
     const body: unknown = await response.json();
     if (isErrorBody(body)) {
-      return new ApiError(response.status, body.error, body.fields, body.step);
+      return new ApiError(response.status, body.error, {
+        fields: body.fields,
+        step: body.step,
+        hasBody: true,
+      });
     }
   } catch {
     // NOTE: a non-JSON error body (proxy or gateway page) falls back to the status text.

@@ -16,6 +16,7 @@ from adrobot.keitaro.models import (
     StreamFilter,
 )
 from adrobot.models import CreatedCampaign
+from adrobot.services.seen_offers import set_seen
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +100,10 @@ async def create_campaign(
         await _delete_quietly(keitaro, campaign_id)
         raise
 
-    session.add(CreatedCampaign(keitaro_campaign_id=campaign_id, created_at=datetime.now(UTC)))
+    created_at = datetime.now(UTC)
+    session.add(CreatedCampaign(keitaro_campaign_id=campaign_id, created_at=created_at))
     try:
+        await set_seen(session, offer_stream.id, [spec.offer_id], created_at)
         await session.commit()
     except BaseException:
         try:

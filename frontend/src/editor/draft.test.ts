@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { StreamOfferView, StreamView } from "@/api/client";
 
 import {
+  bringBackProblem,
   createDraft,
   draftReducer,
   draftRows,
@@ -33,9 +34,28 @@ function stream(
   return { id: 1, name: "s", position: 1, state: "active", offers, removed };
 }
 
-const HISTORY = [
-  { offer_id: 30, removed_at: "2026-11-02T10:00:00Z" },
-  { offer_id: 31, removed_at: "2026-11-01T10:00:00Z" },
+const HISTORY: StreamView["removed"] = [
+  {
+    offer_id: 30,
+    removed_at: "2026-11-02T10:00:00Z",
+    origin: "editor",
+    pinned_share: null,
+  },
+  {
+    offer_id: 31,
+    removed_at: "2026-11-01T10:00:00Z",
+    origin: "keitaro",
+    pinned_share: null,
+  },
+];
+
+const PINNED_HISTORY: StreamView["removed"] = [
+  {
+    offer_id: 40,
+    removed_at: "2026-11-03T10:00:00Z",
+    origin: "editor",
+    pinned_share: 30,
+  },
 ];
 
 function apply(draft: Draft, ...actions: DraftAction[]): Draft {
@@ -105,7 +125,9 @@ describe("remove", () => {
   it("moves the offer to the history as unsaved and re-splits", () => {
     const draft = apply(twoOffers(), { type: "remove", offerId: 10 });
     expect(shares(draft)).toEqual([100]);
-    expect(draft.removed).toEqual([{ offerId: 10, removedAt: null }]);
+    expect(draft.removed).toEqual([
+      { offerId: 10, removedAt: null, origin: "editor", pinnedShare: null },
+    ]);
     expect(isDirty(draft)).toBe(true);
   });
 
@@ -276,9 +298,139 @@ describe("bringBack", () => {
     expect(draft.removed).toContainEqual({
       offerId: 30,
       removedAt: "2026-11-02T10:00:00Z",
+      origin: "editor",
+      pinnedShare: null,
     });
     expect(isDirty(draft)).toBe(false);
     expect(toSaveRequest(draft).removed).toEqual([]);
+  });
+
+  it("a brought-back Keitaro removal keeps its origin when removed again", () => {
+    const draft = apply(
+      createDraft(stream([offer(10, 100)], HISTORY)),
+      { type: "bringBack", offerId: 31 },
+      { type: "remove", offerId: 31 },
+    );
+    expect(draft.removed).toContainEqual({
+      offerId: 31,
+      removedAt: "2026-11-01T10:00:00Z",
+      origin: "keitaro",
+      pinnedShare: null,
+    });
+  });
+});
+
+describe("bringBack and pins", () => {
+  const pinnedTwo = () =>
+    createDraft(stream([offer(10, 70, 70), offer(11, 30)]));
+
+  it("removing a pinned offer records its pin and the rest re-split", () => {
+    const draft = apply(pinnedTwo(), { type: "remove", offerId: 10 });
+    expect(draft.removed).toEqual([
+      { offerId: 10, removedAt: null, origin: "editor", pinnedShare: 70 },
+    ]);
+    expect(toSaveRequest(draft).removed).toEqual([
+      { offer_id: 10, pinned_share: 70 },
+    ]);
+  });
+
+  it("removing an unpinned offer records null", () => {
+    const draft = apply(pinnedTwo(), { type: "remove", offerId: 11 });
+    expect(toSaveRequest(draft).removed).toEqual([
+      { offer_id: 11, pinned_share: null },
+    ]);
+  });
+
+  it("a pin made in the same draft is recorded when the offer is removed", () => {
+    const pinned = apply(
+      twoOffers(),
+      { type: "pin", offerId: 10 },
+      { type: "setPin", offerId: 10, share: 20 },
+      { type: "remove", offerId: 10 },
+    );
+    expect(toSaveRequest(pinned).removed).toEqual([
+      { offer_id: 10, pinned_share: 20 },
+    ]);
+  });
+
+  it("bringing it back in the same draft restores the pin and is clean", () => {
+    const draft = apply(
+      pinnedTwo(),
+      { type: "remove", offerId: 10 },
+      { type: "bringBack", offerId: 10 },
+    );
+    expect(draftRows(draft)).toContainEqual({
+      offerId: 10,
+      share: 70,
+      pinned: true,
+    });
+    expect(shares(draft)).toEqual([30, 70]);
+    expect(isDirty(draft)).toBe(false);
+  });
+
+  it("bringing back from history restores the pin", () => {
+    const draft = apply(createDraft(stream([offer(10, 100)], PINNED_HISTORY)), {
+      type: "bringBack",
+      offerId: 40,
+    });
+    expect(draftRows(draft)).toEqual([
+      { offerId: 10, share: 70, pinned: false },
+      { offerId: 40, share: 30, pinned: true },
+    ]);
+    expect(draftIssues(draft)).toEqual([]);
+  });
+
+  it("bringing back an unpinned history entry joins the even split", () => {
+    const draft = apply(createDraft(stream([offer(10, 100)], HISTORY)), {
+      type: "bringBack",
+      offerId: 30,
+    });
+    expect(draftRows(draft)[1]).toEqual({
+      offerId: 30,
+      share: 50,
+      pinned: false,
+    });
+  });
+
+  it("restores a pin even when the pinned total goes over 100, and Save is blocked", () => {
+    const draft = apply(
+      createDraft(stream([offer(10, 90, 90), offer(11, 10)], PINNED_HISTORY)),
+      { type: "bringBack", offerId: 40 },
+    );
+    expect(draftRows(draft)).toContainEqual({
+      offerId: 40,
+      share: 30,
+      pinned: true,
+    });
+    expect(draftIssues(draft)).toMatchObject([{ kind: "total", total: 120 }]);
+  });
+
+  it("a pin changed between bring back and remove is sent to be updated", () => {
+    const draft = apply(
+      createDraft(stream([offer(10, 70)], PINNED_HISTORY)),
+      { type: "bringBack", offerId: 40 },
+      { type: "setPin", offerId: 40, share: 10 },
+      { type: "remove", offerId: 40 },
+    );
+    expect(isDirty(draft)).toBe(true);
+    expect(toSaveRequest(draft).removed).toEqual([
+      { offer_id: 40, pinned_share: 10 },
+    ]);
+  });
+});
+
+describe("bringBackProblem", () => {
+  const listed = [{ id: 1, name: "A", state: "active", country: [] }];
+
+  it("gives a reason for an offer missing from the loaded list", () => {
+    expect(bringBackProblem(listed, 2)).toBe(
+      "Offer no longer exists in Keitaro",
+    );
+  });
+
+  it("allows a listed offer and any offer while the list is unavailable", () => {
+    expect(bringBackProblem(listed, 1)).toBeNull();
+    expect(bringBackProblem(undefined, 2)).toBeNull();
   });
 });
 
@@ -310,7 +462,7 @@ describe("removeCompletely", () => {
   it("a new removal is sent as removed, not removed_completely", () => {
     const draft = apply(twoOffers(), { type: "remove", offerId: 10 });
     expect(toSaveRequest(draft)).toMatchObject({
-      removed: [10],
+      removed: [{ offer_id: 10, pinned_share: null }],
       removed_completely: [],
     });
   });

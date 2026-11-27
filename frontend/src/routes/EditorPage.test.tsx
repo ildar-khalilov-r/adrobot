@@ -12,6 +12,7 @@ import type {
 } from "@/api/client";
 
 import { EditorPage, parseCampaignId } from "./EditorPage";
+import { EDITOR_ROUTE } from "./paths";
 
 function offerView(id: number, share: number, pinned = false): StreamOfferView {
   return {
@@ -51,7 +52,7 @@ const OFFERS: OfferOption[] = [1, 2, 3].map((id) => ({
 
 const TWO_OFFERS = detail([stream(10, [offerView(1, 50), offerView(2, 50)])]);
 
-type Handler = () => Response;
+type Handler = () => Response | Promise<Response>;
 
 function stubApi(handlers: Record<string, Handler>) {
   const fetchMock = vi.fn<typeof fetch>((input, init) => {
@@ -70,13 +71,13 @@ const CAMPAIGN = "GET /api/campaigns/5";
 const OFFER_LIST = "GET /api/offers";
 const SAVE = "PUT /api/streams/10/offers";
 
-function renderEditor(url = "/editor?campaign=5") {
+function renderEditor(url = "/campaigns/5/edit") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const router = createMemoryRouter(
     [
-      { path: "/editor", element: <EditorPage /> },
+      { path: EDITOR_ROUTE, element: <EditorPage /> },
       { path: "/other", element: <p>Other page</p> },
     ],
     { initialEntries: [url] },
@@ -113,21 +114,15 @@ describe("parseCampaignId", () => {
     ["abc", null],
     ["1.5", null],
     ["", null],
-    [null, null],
   ])("parses %j as %j", (value, expected) => {
     expect(parseCampaignId(value)).toBe(expected);
   });
 });
 
 describe("EditorPage states", () => {
-  it("asks for a campaign when the parameter is missing", () => {
-    renderEditor("/editor");
-    expect(screen.getByText(/No campaign selected/)).toBeTruthy();
-  });
-
   it("rejects an invalid campaign id without calling the API", () => {
     const fetchMock = stubApi({});
-    renderEditor("/editor?campaign=abc");
+    renderEditor("/campaigns/abc/edit");
     expect(screen.getByText(/not a valid campaign id/)).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -187,14 +182,69 @@ describe("EditorPage editing", () => {
     await screen.findByText("Offer 1");
 
     await user.click(button("Remove Offer 2"));
-    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(screen.getByText("Unsaved changes").className).toContain(
+      "bg-warning",
+    );
     expect(screen.getByText(/Total 50% — must be 100%/)).toBeTruthy();
     expect(button("Save").disabled).toBe(true);
-    expect(screen.getByText(/removed in this draft/)).toBeTruthy();
+    expect(screen.getByText("Removed in this draft")).toBeTruthy();
 
     await user.click(button("Discard"));
     expect(screen.queryByText("Unsaved changes")).toBeNull();
     expect(screen.getByText("Total: 100%")).toBeTruthy();
+  });
+
+  it("notes the pin of a removed offer and restores it on Bring back", async () => {
+    const user = userEvent.setup();
+    stubApi(
+      loaded(detail([stream(10, [offerView(1, 70, true), offerView(2, 30)])])),
+    );
+    renderEditor();
+    await screen.findByText("Offer 1");
+
+    await user.click(button("Remove Offer 1"));
+    expect(
+      screen.getByText("Removed in this draft · was pinned at 70%"),
+    ).toBeTruthy();
+
+    await user.click(button("Bring back Offer 1"));
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    expect(
+      screen.getByRole<HTMLInputElement>("checkbox", { name: "Pin Offer 1" })
+        .checked,
+    ).toBe(true);
+  });
+
+  it("notes the pin of a saved history entry and blocks Save when it brings the total over 100", async () => {
+    const user = userEvent.setup();
+    stubApi(
+      loaded(
+        detail([
+          stream(
+            10,
+            [offerView(1, 90, true), offerView(3, 10)],
+            [
+              {
+                offer_id: 2,
+                removed_at: "2026-11-20T10:00:00Z",
+                origin: "editor",
+                pinned_share: 30,
+              },
+            ],
+          ),
+        ]),
+      ),
+    );
+    renderEditor();
+    expect(
+      await screen.findByText(/^Removed .*2026.* · was pinned at 30%$/),
+    ).toBeTruthy();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Bring back Offer 2" }),
+    );
+    expect(screen.getByText(/Total 120% — must be 100%/)).toBeTruthy();
+    expect(button("Save").disabled).toBe(true);
   });
 
   it("rejects a typed pinned share that pushes the total over 100", async () => {
@@ -247,13 +297,34 @@ describe("EditorPage editing", () => {
     const user = userEvent.setup();
     stubApi(loaded());
     renderEditor();
-    const picker = await screen.findByLabelText("Add an offer");
-    expect(
-      within(picker).queryByRole("option", { name: /Offer 1/ }),
-    ).toBeNull();
-    await user.selectOptions(picker, "3");
+    await user.click(
+      await screen.findByRole("combobox", { name: "Add an offer" }),
+    );
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Offer 3 · active",
+    ]);
+    await user.click(screen.getByRole("option", { name: "Offer 3 · active" }));
     expect(screen.getByRole("button", { name: "Remove Offer 3" })).toBeTruthy();
     expect(screen.getByText("Total: 100%")).toBeTruthy();
+  });
+
+  it("searches the add picker by id and by name", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(detail([stream(10, [offerView(1, 100)])])));
+    renderEditor();
+    await user.click(
+      await screen.findByRole("combobox", { name: "Add an offer" }),
+    );
+    const search = screen.getByPlaceholderText(/Search by id/);
+    await user.type(search, "3");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Offer 3 · active",
+    ]);
+    await user.clear(search);
+    await user.type(search, "offer 2");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Offer 2 · active",
+    ]);
   });
 
   it("brings back and removes completely from the removed section", async () => {
@@ -265,8 +336,18 @@ describe("EditorPage editing", () => {
             10,
             [offerView(1, 100)],
             [
-              { offer_id: 2, removed_at: "2026-11-20T10:00:00Z" },
-              { offer_id: 3, removed_at: "2026-11-19T10:00:00Z" },
+              {
+                offer_id: 2,
+                removed_at: "2026-11-20T10:00:00Z",
+                origin: "editor",
+                pinned_share: null,
+              },
+              {
+                offer_id: 3,
+                removed_at: "2026-11-19T10:00:00Z",
+                origin: "editor",
+                pinned_share: null,
+              },
             ],
           ),
         ]),
@@ -274,7 +355,9 @@ describe("EditorPage editing", () => {
     );
     renderEditor();
     await user.click(
-      await screen.findByRole("button", { name: "Bring back Offer 2" }),
+      await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Bring back Offer 2",
+      }),
     );
     expect(screen.getByRole("button", { name: "Remove Offer 2" })).toBeTruthy();
     await user.click(button("Remove Offer 3 completely"));
@@ -282,6 +365,154 @@ describe("EditorPage editing", () => {
       screen.queryByRole("button", { name: "Bring back Offer 3" }),
     ).toBeNull();
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
+  });
+
+  describe("removal history origin", () => {
+    const HISTORY = detail([
+      stream(
+        10,
+        [offerView(1, 100)],
+        [
+          {
+            offer_id: 2,
+            removed_at: "2026-11-20T10:00:00Z",
+            origin: "keitaro",
+            pinned_share: null,
+          },
+          {
+            offer_id: 3,
+            removed_at: "2026-11-19T10:00:00Z",
+            origin: "editor",
+            pinned_share: null,
+          },
+        ],
+      ),
+    ]);
+
+    it("labels a Keitaro removal as noticed, with its help text", async () => {
+      stubApi(loaded(HISTORY));
+      renderEditor();
+      const bringBack = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Bring back Offer 2",
+      });
+      expect(
+        screen.getByText(/^Removed in Keitaro · noticed .*2026/),
+      ).toBeTruthy();
+      expect(bringBack).toHaveProperty("disabled", false);
+      expect(bringBack.getAttribute("aria-describedby")).not.toBeNull();
+      const help = document.getElementById(
+        bringBack.getAttribute("aria-describedby") ?? "",
+      );
+      expect(help?.textContent).toMatch(
+        /Keitaro keeps no history, so this is when Adrobot first noticed it missing, not when it was removed/,
+      );
+    });
+
+    it("shows the Keitaro help in a tooltip on the info icon", async () => {
+      stubApi(loaded(HISTORY));
+      renderEditor();
+      const info = await screen.findByRole("button", {
+        name: "About this time",
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      await userEvent.setup().hover(info);
+      expect((await screen.findByRole("tooltip")).textContent).toMatch(
+        /Keitaro keeps no history/,
+      );
+    });
+
+    it("labels an editor removal as removed, with no Keitaro label", async () => {
+      stubApi(loaded(HISTORY));
+      renderEditor();
+      const bringBack = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Bring back Offer 3",
+      });
+      expect(screen.getAllByText(/^Removed in Keitaro/)).toHaveLength(1);
+      expect(screen.getByText(/^Removed (?!in ).*2026/)).toBeTruthy();
+      expect(bringBack.getAttribute("aria-describedby")).toBeNull();
+    });
+
+    it("disables Bring back, with its reason, for an offer missing from Keitaro", async () => {
+      const gone = detail([
+        stream(
+          10,
+          [offerView(1, 100)],
+          [
+            {
+              offer_id: 99,
+              removed_at: "2026-11-20T10:00:00Z",
+              origin: "keitaro",
+              pinned_share: null,
+            },
+          ],
+        ),
+      ]);
+      stubApi(loaded(gone));
+      renderEditor();
+      const bringBack = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Bring back Offer #99",
+      });
+      await waitFor(() => expect(bringBack.disabled).toBe(true));
+      expect(
+        screen.getByText("Offer no longer exists in Keitaro"),
+      ).toBeTruthy();
+    });
+
+    const WITH_GONE_OFFER = detail([
+      stream(
+        10,
+        [offerView(1, 100)],
+        [
+          {
+            offer_id: 99,
+            removed_at: "2026-11-20T10:00:00Z",
+            origin: "editor",
+            pinned_share: null,
+          },
+        ],
+      ),
+    ]);
+
+    it("keeps Bring back enabled while the offer list is still loading", async () => {
+      let answerOffers: (response: Response) => void = () => undefined;
+      const offersPending = new Promise<Response>((resolve) => {
+        answerOffers = resolve;
+      });
+      stubApi({
+        [CAMPAIGN]: () => Response.json(WITH_GONE_OFFER),
+        [OFFER_LIST]: () => offersPending,
+      });
+      renderEditor();
+      const bringBack = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Bring back Offer #99",
+      });
+      expect(bringBack.disabled).toBe(false);
+      expect(
+        screen.queryByText("Offer no longer exists in Keitaro"),
+      ).toBeNull();
+
+      await act(async () => {
+        answerOffers(Response.json(OFFERS));
+        await offersPending;
+      });
+      await waitFor(() =>
+        expect(button("Bring back Offer #99").disabled).toBe(true),
+      );
+    });
+
+    it("keeps Bring back enabled when the offer list has failed", async () => {
+      stubApi({
+        [CAMPAIGN]: () => Response.json(WITH_GONE_OFFER),
+        [OFFER_LIST]: () => Response.json({ error: "down" }, { status: 502 }),
+      });
+      renderEditor();
+      await screen.findByText(/down/);
+      const bringBack = button("Bring back Offer #99");
+      expect(bringBack.disabled).toBe(false);
+      expect(
+        screen.queryByText("Offer no longer exists in Keitaro"),
+      ).toBeNull();
+    });
   });
 });
 
@@ -301,19 +532,26 @@ describe("EditorPage saving", () => {
           stream(
             10,
             [offerView(1, 100)],
-            [{ offer_id: 2, removed_at: "2026-11-26T10:00:00Z" }],
+            [
+              {
+                offer_id: 2,
+                removed_at: "2026-11-26T10:00:00Z",
+                origin: "editor",
+                pinned_share: null,
+              },
+            ],
           ),
         ),
     });
     renderEditor();
     await removeOne(user);
     await user.click(button("Save"));
-    await screen.findByText(/removed .*2026/);
+    await screen.findByText(/^Removed .*2026/);
     expect(screen.queryByText("Unsaved changes")).toBeNull();
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT");
     expect(JSON.parse(String(put?.[1]?.body))).toEqual({
       offers: [{ offer_id: 1, share: 100, pinned: false }],
-      removed: [2],
+      removed: [{ offer_id: 2, pinned_share: null }],
       removed_completely: [],
     });
   });
@@ -389,7 +627,7 @@ describe("EditorPage saving", () => {
 
     await act(() => router.navigate("/other"));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-    expect(router.state.location.pathname).toBe("/editor");
+    expect(router.state.location.pathname).toBe("/campaigns/5/edit");
 
     confirm.mockReturnValue(true);
     await act(() => router.navigate("/other"));

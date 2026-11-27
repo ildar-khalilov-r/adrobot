@@ -1,7 +1,7 @@
 """The HTTP contract: every request and response body the API exposes (mirrored by the frontend)."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -117,12 +117,18 @@ class StreamOfferView(BaseModel):
 
 
 class RemovedOfferView(BaseModel):
-    """An offer removed through the editor and still in the stream's history."""
+    """An offer removed from a stream and still in its history.
+
+    NOTE: `origin` is `keitaro` when we noticed the removal after the fact, so `removed_at` is when
+    we noticed it.
+    """
 
     model_config = ConfigDict(from_attributes=True)
 
     offer_id: int
     removed_at: datetime
+    origin: Literal["editor", "keitaro"]
+    pinned_share: int | None
 
 
 class StreamView(BaseModel):
@@ -155,6 +161,15 @@ class DraftOfferIn(BaseModel):
     pinned: bool
 
 
+class RemovedOfferIn(BaseModel):
+    """An offer taken out in a draft; `pinned_share` is its pin at that moment, null if unpinned."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offer_id: PositiveId
+    pinned_share: Annotated[int, Field(ge=0, le=100)] | None
+
+
 MAX_DRAFT_LIST = 500
 
 
@@ -168,7 +183,7 @@ class SaveStreamRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     offers: Annotated[list[DraftOfferIn], Field(max_length=MAX_DRAFT_LIST)]
-    removed: Annotated[list[PositiveId], Field(max_length=MAX_DRAFT_LIST)] = []
+    removed: Annotated[list[RemovedOfferIn], Field(max_length=MAX_DRAFT_LIST)] = []
     removed_completely: Annotated[list[PositiveId], Field(max_length=MAX_DRAFT_LIST)] = []
 
 

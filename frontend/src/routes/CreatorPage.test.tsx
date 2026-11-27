@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,14 +53,23 @@ function renderPage() {
   );
 }
 
-async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
+type User = ReturnType<typeof userEvent.setup>;
+
+async function choose(user: User, label: string, optionName: string) {
+  await user.click(await enabledTrigger(label));
+  await user.click(await screen.findByRole("option", { name: optionName }));
+}
+
+async function fillValidForm(user: User) {
   await user.type(screen.getByLabelText("Name"), "  Spring ");
   await user.type(screen.getByLabelText("Geo code"), "us");
-  await user.selectOptions(await screen.findByLabelText("Offer"), "11");
-  await user.selectOptions(screen.getByLabelText("Domain"), "21");
-  await user.selectOptions(screen.getByLabelText("Group"), "31");
-  await user.selectOptions(screen.getByLabelText("Traffic source"), "41");
+  await choose(user, "Offer", "Offer A (US, CA) · active");
+  await choose(user, "Domain", "dom.example");
+  await choose(user, "Group", "Group 1");
+  await choose(user, "Traffic source", "Source 1");
 }
+
+const FIELD_LABELS = ["Offer", "Domain", "Group", "Traffic source"];
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -73,18 +82,22 @@ describe("CreatorPage lookups", () => {
       vi.fn(() => new Promise<Response>(() => undefined)),
     );
     renderPage();
-    expect(screen.getAllByRole("status")).toHaveLength(4);
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    for (const label of FIELD_LABELS) {
+      expect(
+        (screen.getByRole("combobox", { name: label }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    }
   });
 
-  it("shows the error of a failed lookup", async () => {
-    stubApi({
-      "/api/domains": () =>
-        Response.json({ error: "Keitaro unreachable" }, { status: 502 }),
-    });
+  it("disables Create while lookups load and enables it once ready", async () => {
+    stubApi();
     renderPage();
-    expect(
-      within(await screen.findByRole("alert")).getByText("Keitaro unreachable"),
-    ).toBeTruthy();
+    const create = screen.getByRole("button", { name: "Create campaign" });
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+    await enabledTrigger("Offer");
+    expect((create as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("shows an empty message for an empty lookup", async () => {
@@ -94,12 +107,35 @@ describe("CreatorPage lookups", () => {
   });
 
   it("lists the offer with its countries and state", async () => {
+    const user = userEvent.setup();
     stubApi();
     renderPage();
-    expect(await screen.findByText("Offer A (US, CA) · active")).toBeTruthy();
+    await user.click(await enabledTrigger("Offer"));
+    expect(
+      await screen.findByRole("option", { name: "Offer A (US, CA) · active" }),
+    ).toBeTruthy();
   });
 
-  it("shows every offer's state and disables the ones that are not active", async () => {
+  it("typing an offer id narrows the list to that offer", async () => {
+    const user = userEvent.setup();
+    stubApi({
+      "/api/offers": () =>
+        Response.json([
+          { id: 11, name: "Offer A", state: "active", country: [] },
+          { id: 12, name: "Offer B", state: "active", country: [] },
+        ]),
+    });
+    renderPage();
+    await user.click(await enabledTrigger("Offer"));
+    await user.type(screen.getByPlaceholderText(/Search by id/), "12");
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Offer B · active",
+    ]);
+  });
+
+  it("shows every offer's state and cannot choose one that is not active", async () => {
+    const user = userEvent.setup();
     stubApi({
       "/api/offers": () =>
         Response.json([
@@ -108,14 +144,129 @@ describe("CreatorPage lookups", () => {
         ]),
     });
     renderPage();
-    const active = await screen.findByRole<HTMLOptionElement>("option", {
-      name: "Offer A (US) · active",
-    });
-    const archived = screen.getByRole<HTMLOptionElement>("option", {
+    await user.click(await enabledTrigger("Offer"));
+    const archived = await screen.findByRole("option", {
       name: "Offer B · archived",
     });
-    expect(active.disabled).toBe(false);
-    expect(archived.disabled).toBe(true);
+    expect(archived.getAttribute("aria-disabled")).toBe("true");
+    await user.click(archived);
+    expect(
+      screen.getByRole("option", { name: "Offer A (US) · active" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("combobox", { name: "Offer", expanded: true }),
+    ).toBeTruthy();
+  });
+});
+
+async function enabledTrigger(label: string) {
+  const trigger = await screen.findByRole("combobox", { name: label });
+  await waitFor(() =>
+    expect((trigger as HTMLButtonElement).disabled).toBe(false),
+  );
+  return trigger;
+}
+
+describe("CreatorPage lookup failure", () => {
+  function expectOneFormMessage(text: string) {
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.textContent).toContain(text);
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    for (const label of FIELD_LABELS) {
+      expect(
+        (screen.getByRole("combobox", { name: label }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    }
+    expect(
+      screen
+        .getByRole("button", { name: "Create campaign" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  }
+
+  it("shows one server-unreachable message when every lookup rejects", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    renderPage();
+    await screen.findByRole("alert");
+    expectOneFormMessage("Cannot reach the Adrobot server");
+  });
+
+  it("shows the Keitaro variant for a 502 with an error body", async () => {
+    stubApi({
+      "/api/domains": () =>
+        Response.json({ error: "Keitaro unreachable" }, { status: 502 }),
+    });
+    renderPage();
+    await screen.findByRole("alert");
+    expectOneFormMessage("Keitaro is unreachable: Keitaro unreachable");
+  });
+
+  it("prefers the server message when the failures are mixed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        String(input) === "/api/domains"
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : Promise.resolve(
+              Response.json({ error: "Keitaro unreachable" }, { status: 502 }),
+            ),
+      ),
+    );
+    renderPage();
+    await screen.findByRole("alert");
+    expectOneFormMessage("Cannot reach the Adrobot server");
+  });
+
+  it("swaps the failure alert for loading while the retry is in flight", async () => {
+    let finish: (response: Response) => void = () => undefined;
+    let first = true;
+    stubApi({
+      "/api/domains": () => {
+        if (first) {
+          first = false;
+          return Response.json({ error: "down" }, { status: 502 });
+        }
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("status")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    finish(Response.json([{ id: 21, name: "dom.example" }]));
+    await enabledTrigger("Offer");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("retries only the failed lookups and restores the fields", async () => {
+    let domainsUp = false;
+    const fetchMock = stubApi({
+      "/api/domains": () =>
+        domainsUp
+          ? Response.json([{ id: 21, name: "dom.example" }])
+          : Response.json({ error: "down" }, { status: 502 }),
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("alert");
+    const callsBefore = fetchMock.mock.calls.length;
+    domainsUp = true;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await enabledTrigger("Offer");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Enter a name")).toBeNull();
+    const retried = fetchMock.mock.calls.slice(callsBefore);
+    expect(retried.map(([input]) => String(input))).toEqual(["/api/domains"]);
   });
 });
 
@@ -124,7 +275,7 @@ describe("CreatorPage submit", () => {
     const fetchMock = stubApi();
     const user = userEvent.setup();
     renderPage();
-    await screen.findByLabelText("Offer");
+    await enabledTrigger("Offer");
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
     expect(screen.getByText("Enter a name")).toBeTruthy();
     expect(screen.getByText(/two-letter country code/)).toBeTruthy();
@@ -177,15 +328,13 @@ describe("CreatorPage submit", () => {
         { status: 201 },
       ),
     );
-    const link = await screen.findByRole("link", {
-      name: "Open in the editor",
-    });
-    expect(link.getAttribute("href")).toBe("/editor?campaign=7");
+    const link = await screen.findByRole("link", { name: "Edit" });
+    expect(link.getAttribute("href")).toBe("/campaigns/7/edit");
     expect(
       screen
         .getByRole("link", { name: "View created campaigns" })
         .getAttribute("href"),
-    ).toBe("/created");
+    ).toBe("/campaigns?filter=created");
   });
 
   it("shows server field errors inline for a 422", async () => {

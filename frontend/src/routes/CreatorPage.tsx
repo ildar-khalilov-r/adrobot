@@ -1,18 +1,15 @@
-import type { UseQueryResult } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 
 import {
   ApiError,
   useCreateCampaign,
-  useDomains,
-  useGroups,
-  useOffers,
-  useTrafficSources,
   type CreateCampaignRequest,
-  type OfferOption,
   type Option,
 } from "@/api/client";
-import { QueryBoundary } from "@/components/StateViews";
+import { useCreatorLookups } from "@/api/lookups";
+import { LookupCombobox } from "@/components/LookupCombobox";
+import { offerLabel } from "@/components/offerLabel";
+import { ErrorMessage, Loading } from "@/components/StateViews";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,8 +21,8 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { NativeSelect } from "@/components/ui/native-select";
 import { TextLink } from "@/components/ui/text-link";
+import { createdCampaignsPath, editorPath } from "@/routes/paths";
 
 const GEO_PATTERN = /^[A-Z]{2}$/;
 
@@ -73,12 +70,6 @@ function validate(form: FormState): Partial<Record<FieldName, string>> {
   return errors;
 }
 
-function offerLabel(offer: OfferOption): string {
-  const countries =
-    offer.country.length > 0 ? ` (${offer.country.join(", ")})` : "";
-  return `${offer.name}${countries} · ${offer.state}`;
-}
-
 function toRequest(form: FormState): CreateCampaignRequest {
   return {
     name: form.name.trim(),
@@ -107,54 +98,39 @@ function FieldError({ message }: { message: string | undefined }) {
   return message ? <p className="text-sm text-destructive">{message}</p> : null;
 }
 
-interface LookupSelectProps<T extends Option> {
+interface LookupFieldProps<T extends Option> {
   label: string;
   field: FieldName;
   value: string;
   error: string | undefined;
-  query: UseQueryResult<T[], Error>;
+  options: T[] | undefined;
   onChange: (field: FieldName, value: string) => void;
   optionLabel?: (option: T) => string;
   optionDisabled?: (option: T) => boolean;
 }
 
-function LookupSelect<T extends Option>({
+function LookupField<T extends Option>({
   label,
   field,
   value,
   error,
-  query,
+  options,
   onChange,
-  optionLabel = (option) => option.name,
-  optionDisabled = () => false,
-}: LookupSelectProps<T>) {
+  optionLabel,
+  optionDisabled,
+}: LookupFieldProps<T>) {
   return (
     <div className="grid gap-2">
       <Label htmlFor={field}>{label}</Label>
-      <QueryBoundary
-        query={query}
-        isEmpty={(options) => options.length === 0}
+      <LookupCombobox
+        id={field}
+        options={options}
+        value={Number(value) || null}
+        onSelect={(id) => onChange(field, String(id))}
+        optionLabel={optionLabel}
+        optionDisabled={optionDisabled}
         emptyMessage={`No ${label.toLowerCase()} options in Keitaro`}
-      >
-        {(options) => (
-          <NativeSelect
-            id={field}
-            value={value}
-            onChange={(event) => onChange(field, event.target.value)}
-          >
-            <option value="">Select…</option>
-            {options.map((option) => (
-              <option
-                key={option.id}
-                value={option.id}
-                disabled={optionDisabled(option)}
-              >
-                {optionLabel(option)}
-              </option>
-            ))}
-          </NativeSelect>
-        )}
-      </QueryBoundary>
+      />
       <FieldError message={error} />
     </div>
   );
@@ -165,11 +141,9 @@ export function CreatorPage() {
   const [clientErrors, setClientErrors] = useState<
     Partial<Record<FieldName, string>>
   >({});
-  const offers = useOffers();
-  const domains = useDomains();
-  const groups = useGroups();
-  const trafficSources = useTrafficSources();
   const create = useCreateCampaign();
+  const lookups = useCreatorLookups();
+  const ready = lookups.status === "ready" ? lookups : undefined;
 
   const fieldErrors = { ...serverFieldErrors(create.error), ...clientErrors };
   const failure = create.error ?? undefined;
@@ -203,11 +177,11 @@ export function CreatorPage() {
         <Alert variant="success" role="status">
           <AlertDescription>
             Created campaign “{create.data.name}”.{" "}
-            <TextLink to={`/editor?campaign=${create.data.campaign_id}`}>
-              Open in the editor
-            </TextLink>
+            <TextLink to={editorPath(create.data.campaign_id)}>Edit</TextLink>
             {" · "}
-            <TextLink to="/created">View created campaigns</TextLink>
+            <TextLink to={createdCampaignsPath()}>
+              View created campaigns
+            </TextLink>
           </AlertDescription>
         </Alert>
       )}
@@ -241,40 +215,44 @@ export function CreatorPage() {
               />
               <FieldError message={fieldErrors.geo} />
             </div>
-            <LookupSelect
+            <LookupField
               label="Offer"
               field="offer_id"
               value={form.offer_id}
               error={fieldErrors.offer_id}
-              query={offers}
+              options={ready?.offers}
               onChange={setField}
               optionLabel={offerLabel}
               optionDisabled={(offer) => offer.state !== "active"}
             />
-            <LookupSelect
+            <LookupField
               label="Domain"
               field="domain_id"
               value={form.domain_id}
               error={fieldErrors.domain_id}
-              query={domains}
+              options={ready?.domains}
               onChange={setField}
             />
-            <LookupSelect
+            <LookupField
               label="Group"
               field="group_id"
               value={form.group_id}
               error={fieldErrors.group_id}
-              query={groups}
+              options={ready?.groups}
               onChange={setField}
             />
-            <LookupSelect
+            <LookupField
               label="Traffic source"
               field="traffic_source_id"
               value={form.traffic_source_id}
               error={fieldErrors.traffic_source_id}
-              query={trafficSources}
+              options={ready?.trafficSources}
               onChange={setField}
             />
+            {lookups.status === "pending" && <Loading />}
+            {lookups.status === "failed" && (
+              <ErrorMessage error={lookups.error} onRetry={lookups.retry} />
+            )}
             {failure && (
               <Alert variant="destructive">
                 <AlertDescription>
@@ -288,7 +266,7 @@ export function CreatorPage() {
             <Button
               type="submit"
               className="justify-self-start"
-              disabled={create.isPending}
+              disabled={create.isPending || lookups.status !== "ready"}
             >
               {create.isPending ? "Creating…" : "Create campaign"}
             </Button>

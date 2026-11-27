@@ -6,6 +6,8 @@ import {
   type OfferOption,
   type StreamView,
 } from "@/api/client";
+import { LookupCombobox } from "@/components/LookupCombobox";
+import { offerLabel } from "@/components/offerLabel";
 import {
   EmptyState,
   ErrorMessage,
@@ -23,7 +25,6 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { NativeSelect } from "@/components/ui/native-select";
 import {
   Table,
   TableBody,
@@ -44,6 +45,7 @@ import {
   type DraftAction,
   type DraftRow,
 } from "./draft";
+import { RemovedSection } from "./RemovedSection";
 import { useStreamDraft } from "./useStreamDraft";
 
 type Dispatch = (action: DraftAction) => void;
@@ -167,88 +169,15 @@ function AddOffer({
   const inStream = new Set(draft.offers.map((offer) => offer.offerId));
   const available = offers.filter((offer) => !inStream.has(offer.id));
   return (
-    <NativeSelect
+    <LookupCombobox
       aria-label="Add an offer"
-      value=""
-      disabled={available.length === 0}
-      onChange={(event) =>
-        dispatch({ type: "add", offerId: Number(event.target.value) })
-      }
-    >
-      <option value="">
-        {available.length === 0 ? "No offers left to add" : "Add an offer…"}
-      </option>
-      {available.map((offer) => (
-        <option key={offer.id} value={offer.id}>
-          {offer.name} · {offer.state}
-        </option>
-      ))}
-    </NativeSelect>
-  );
-}
-
-function RemovedSection({
-  draft,
-  nameOf,
-  dispatch,
-}: {
-  draft: Draft;
-  nameOf: NameOf;
-  dispatch: Dispatch;
-}) {
-  return (
-    <section className="space-y-2" aria-label="Removed offers">
-      <h3 className="text-sm font-medium">Removed</h3>
-      {draft.removed.length === 0 ? (
-        <EmptyState message="No removed offers." />
-      ) : (
-        <ul className="space-y-2">
-          {draft.removed.map((entry) => {
-            const name = nameOf(entry.offerId);
-            return (
-              <li
-                key={entry.offerId}
-                className="flex items-center justify-between gap-2 text-sm"
-              >
-                <span>
-                  {name}{" "}
-                  <span className="text-muted-foreground">
-                    {entry.removedAt === null
-                      ? "(removed in this draft)"
-                      : `(removed ${new Date(entry.removedAt).toLocaleString()})`}
-                  </span>
-                </span>
-                <span className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={`Bring back ${name}`}
-                    onClick={() =>
-                      dispatch({ type: "bringBack", offerId: entry.offerId })
-                    }
-                  >
-                    Bring back
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={`Remove ${name} completely`}
-                    onClick={() =>
-                      dispatch({
-                        type: "removeCompletely",
-                        offerId: entry.offerId,
-                      })
-                    }
-                  >
-                    Remove completely
-                  </Button>
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+      options={available}
+      value={null}
+      onSelect={(offerId) => dispatch({ type: "add", offerId })}
+      optionLabel={offerLabel}
+      placeholder="Add an offer…"
+      emptyMessage="No offers left to add"
+    />
   );
 }
 
@@ -299,7 +228,7 @@ export function StreamEditor({
       <CardHeader>
         <div className="flex items-center justify-between gap-2">
           <CardTitle>{stream.name}</CardTitle>
-          {dirty && <Badge>Unsaved changes</Badge>}
+          {dirty && <Badge variant="warning">Unsaved changes</Badge>}
         </div>
         <CardDescription>Stream {stream.id}</CardDescription>
       </CardHeader>
@@ -349,7 +278,12 @@ export function StreamEditor({
           <QueryBoundary query={offers}>
             {(all) => <AddOffer draft={draft} offers={all} dispatch={act} />}
           </QueryBoundary>
-          <RemovedSection draft={draft} nameOf={nameOf} dispatch={act} />
+          <RemovedSection
+            draft={draft}
+            offers={offers.data}
+            nameOf={nameOf}
+            dispatch={act}
+          />
           {save.error && <ErrorMessage error={save.error} />}
           <div className="flex gap-2">
             <Button

@@ -103,6 +103,22 @@ class FakeKeitaro:
             }
         )
 
+    def set_offers(self, stream_id: int, offers: list[tuple[int, int]]) -> None:
+        """Replace the offers of a stream as if the user edited it directly in Keitaro."""
+        for streams in self.streams.values():
+            for stream in streams:
+                if stream["id"] == stream_id:
+                    stream["offers"] = [
+                        {
+                            "id": stream_id * 100 + index,
+                            "stream_id": stream_id,
+                            "offer_id": offer_id,
+                            "state": "active",
+                            "share": share,
+                        }
+                        for index, (offer_id, share) in enumerate(offers)
+                    ]
+
     def set_offer_state(self, stream_id: int, offer_id: int, state: str) -> None:
         """Set the state of one offer entry of a stream added with `add_stream`."""
         for streams in self.streams.values():
