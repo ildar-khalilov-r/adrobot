@@ -363,9 +363,14 @@ export function useSaveStream(campaignId: number, streamId: number) {
   });
 }
 
+const HEALTH_POLL_MS = 10_000;
+
+/** The backend health check, polled so the header follows the backend going offline and back. */
 export function useHealth() {
   return useQuery({
     queryKey: ["health"],
     queryFn: () => apiGet<Health>("/health"),
+    refetchInterval: HEALTH_POLL_MS,
+    retry: false,
   });
 }

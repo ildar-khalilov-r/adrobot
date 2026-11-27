@@ -1,7 +1,6 @@
 import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 
 import { useHealth } from "@/api/client";
-import { QueryBoundary } from "@/components/StateViews";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { CampaignListPage } from "@/routes/CampaignListPage";
@@ -9,14 +8,25 @@ import { CreatorPage } from "@/routes/CreatorPage";
 import { EditorPage } from "@/routes/EditorPage";
 import { EDITOR_ROUTE } from "@/routes/paths";
 
+function HealthStatus() {
+  const { status } = useHealth();
+  if (status === "pending") {
+    return <Badge variant="secondary">checking…</Badge>;
+  }
+  return status === "success" ? (
+    <Badge variant="success">ok</Badge>
+  ) : (
+    <Badge variant="destructive">offline</Badge>
+  );
+}
+
 function HealthBadge() {
-  const query = useHealth();
   return (
-    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-      Backend:{" "}
-      <QueryBoundary query={query}>
-        {(health) => <Badge variant="secondary">{health.status}</Badge>}
-      </QueryBoundary>
+    <div
+      role="status"
+      className="flex items-center gap-2 text-sm text-muted-foreground"
+    >
+      Backend: <HealthStatus />
     </div>
   );
 }
