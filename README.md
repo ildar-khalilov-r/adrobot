@@ -4,13 +4,60 @@ A web tool built on the Keitaro Admin API: a FastAPI + SQLAlchemy backend and a 
 assignment is in [`docs/task.md`](docs/task.md); the API it targets is in
 [`docs/api_desc.md`](docs/api_desc.md).
 
-- **Creator** (`/creator`) creates a Keitaro campaign with a geo stream (country traffic goes to
-  Google) and an offer stream, from a name, a country code, an offer, a domain, a group and a
-  traffic source.
-- **Editor** (`/campaigns/<id>/edit`) adds, removes and brings back offers in a campaign's streams,
-  with pinnable shares that always sum to 100.
+- **Creator** (`/creator`) creates a named Keitaro campaign with a selected domain, group, and
+  traffic source. It creates one country redirect stream and one offer stream. You can
+  change the redirect URL from its Google default and pin offer shares before creating the campaign.
+- **Editor** (`/campaigns/<id>/edit`) shows campaign details and every stream in position order.
+  In offer streams, you can add, remove, and bring back offers and pin their shares. Saving
+  requires a total share of 100% when the stream contains offers. Other streams are read-only.
 - **Campaigns** (`/campaigns`) lists Keitaro campaigns. Its **Created here** filter lists the ones
   this app created.
+
+The **EN / RU** control in the top-right corner switches the interface language. English is
+the default. The browser remembers your choice. Keitaro names and diagnostic details are
+shown as received.
+
+### Creator
+
+`POST /api/campaigns` creates the campaign and exactly two streams, in this order:
+
+1. **Geo stream** (`geo_stream`): `regular` / `redirect` with a country filter, sending that
+   country to a URL (Google by default).
+2. **Offer stream** (`offer_stream`): `default` / `landings`, splitting every other visitor across
+   the chosen offers.
+
+```json
+{
+  "name": "my-campaign",
+  "domain_id": 1,
+  "group_id": 2,
+  "traffic_source_id": 3,
+  "geo_stream": { "geo": "GB", "url": "https://google.com" },
+  "offer_stream": {
+    "offers": [{ "offer_id": 18001, "share": 100, "pinned": false }]
+  }
+}
+```
+
+It answers `201` with `{campaign_id, name, geo_stream_id, offer_stream_id}`. If either stream
+fails, the campaign is deleted again and the `502` body names the failed `step` (`campaign`,
+`geo_stream` or `offer_stream`). Any other field, including a `streams` list, is a `422`.
+
+### Assumptions
+
+- The geo code is ISO 3166-1 alpha-2, validated by format only: two uppercase letters.
+- The task names one offer ID. The offer stream accepts one or more offers: shares always sum to
+  100, an even split gives the first offers the remainder (3 offers: 34/33/33), and a pinned share
+  stays fixed. Pins are stored locally when the campaign is created. This goes beyond the task and
+  is a judgment call.
+- The Creator assigns the stream names (`Geo GB`, `Offers`); they cannot be set in the request.
+- A geo stream sits above the offer stream so country traffic is caught first.
+- Offers added to a stream are `active`. A stream may end up with no offers in the Editor.
+- Adding an offer already in a stream is rejected.
+- The Editor shows every stream of any campaign, read-only unless it is a `landings` stream, and
+  edits each `landings` stream.
+- Lookups (offers, domains, groups, traffic sources) are fetched whole and searched in the browser,
+  because Keitaro does not page them.
 
 ## Layout
 
@@ -21,9 +68,9 @@ assignment is in [`docs/task.md`](docs/task.md); the API it targets is in
 
 ## Running
 
-Copy `.env.example` to `.env` at the repository root and set `KEITARO_API` (the base URL, ending at
-`/admin_api/v1`) and `KEITARO_API_KEY`. An optional `DATABASE_URL` overrides the default SQLite file
-`backend/adrobot.db`.
+Copy `.env.example` to `.env` at the repository root and set `KEITARO_API` (an absolute HTTP(S)
+base URL ending at `/admin_api/v1`) and `KEITARO_API_KEY`. An optional `DATABASE_URL` overrides the
+default SQLite file `backend/adrobot.db`.
 
 **Backend.** Requires [uv](https://docs.astral.sh/uv/), which installs Python 3.12+ and the
 dependencies on first use. The tests run offline and don't need `.env`.
@@ -57,16 +104,18 @@ npm --prefix frontend run dev
 
 ## Known limitations
 
-- Concurrent edits: the last Save wins. Keitaro exposes no version to detect conflicts.
+- Concurrent edits: saves to a stream apply in order, with the last applied draft winning. Run one
+  backend worker so saves and
+  reconciliation for the same stream share a lock. Keitaro exposes no version to detect stale drafts.
 - If the local database commit fails after Keitaro accepted a Save, Keitaro holds the new offer list
   while pins and history don't. The error is reported, and saving again repairs it.
 - A removal made in Keitaro shows "noticed <time>", when the editor first saw the offer missing,
   not when it happened: Keitaro keeps no history. An offer removed before the editor first saw the
   stream, or added and removed again between two opens, is not in the history.
-- Opening a campaign in the editor can write to the local database (the remembered offer ids). A
-  read that began before a concurrent Save finished skips that stream, so it can't record a false
-  removal; a very narrow window remains for a stream saved with no offers.
-- No client-side check of the backend's 500-offers-per-list cap; a draft over it gets a 422.
+- Opening a campaign in the editor records when each stream's offers were observed in SQLite.
+  Older snapshots leave the saved offer ids and removal history untouched.
+- The Creator and Editor API accept up to 500 offers per stream. The browser does not enforce the
+  cap. An oversized draft gets a 422.
 - Bringing an offer back appends it at the bottom of the list.
 - A background refetch can leave a stale "removed at" time on a dirty draft's history.
 - `GET /api/campaigns/{id}` is refetched on tab focus, costing a Keitaro call each time.
