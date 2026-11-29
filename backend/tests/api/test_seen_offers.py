@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from httpx import AsyncClient, MockTransport, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -8,9 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from adrobot.config import Settings
 from adrobot.keitaro.client import KeitaroClient, build_http_client
 from adrobot.keitaro.models import Stream
-from adrobot.models import RemovedOffer, StreamOfferPin, StreamSeenOffer
+from adrobot.models import RemovedOffer, StreamObservation, StreamOfferPin, StreamSeenOffer
 from adrobot.services.editor import get_campaign_state
 from adrobot.services.seen_offers import set_seen
+from adrobot.services.stream_locks import StreamLocks
 from tests.support import NOW, FakeKeitaro, make_client, seed
 
 
@@ -295,7 +297,7 @@ async def seen_stamps(
         return {row.offer_id: row.seen_at for row in rows}
 
 
-async def test_a_read_with_no_keitaro_change_writes_nothing(
+async def test_an_unchanged_read_advances_only_the_observation_timestamp(
     client: AsyncClient,
     fake_keitaro: FakeKeitaro,
     session_factory: async_sessionmaker[AsyncSession],
@@ -303,10 +305,17 @@ async def test_a_read_with_no_keitaro_change_writes_nothing(
     seed_stream(fake_keitaro)
     await open_editor(client)
     first = await seen_stamps(session_factory)
+    async with session_factory() as session:
+        first_observed = await session.get(StreamObservation, 50)
+    assert first_observed is not None
 
     await open_editor(client)
 
     assert await seen_stamps(session_factory) == first
+    async with session_factory() as session:
+        next_observed = await session.get(StreamObservation, 50)
+    assert next_observed is not None
+    assert next_observed.observed_at > first_observed.observed_at
 
 
 async def test_a_read_with_a_keitaro_change_restamps_the_seen_offers(
@@ -326,16 +335,16 @@ async def test_a_read_with_a_keitaro_change_restamps_the_seen_offers(
     assert second[1] > first[1]
 
 
-class SavingDuringFetch(KeitaroClient):
-    """A client where a save lands after the streams are fetched and before the read reconciles."""
+class InterleavedList(KeitaroClient):
+    """A client that runs an overlapping request after fetching the streams."""
 
-    def __init__(self, http: AsyncClient, save: Callable[[], Awaitable[None]]) -> None:
+    def __init__(self, http: AsyncClient, after_fetch: Callable[[], Awaitable[None]]) -> None:
         super().__init__(http)
-        self._save = save
+        self._after_fetch = after_fetch
 
     async def list_streams(self, campaign_id: int) -> list[Stream]:
         streams = await super().list_streams(campaign_id)
-        await self._save()
+        await self._after_fetch()
         return streams
 
 
@@ -346,8 +355,9 @@ async def test_a_read_that_fetched_before_a_save_leaves_the_stream_alone(
 ) -> None:
     seed_stream(fake_keitaro)
     keitaro, _ = make_client(settings, fake_keitaro.handle)
+    locks = StreamLocks()
     async with session_factory() as session:
-        await get_campaign_state(session, keitaro, 5)
+        await get_campaign_state(session, keitaro, locks, 5)
     assert await seen(session_factory) == {1, 2}
 
     async def save_removing_offer_two() -> None:
@@ -356,19 +366,55 @@ async def test_a_read_that_fetched_before_a_save_leaves_the_stream_alone(
             await set_seen(other, 50, {1}, datetime.now(UTC) + timedelta(minutes=1))
             await other.commit()
 
-    racing = SavingDuringFetch(
+    racing = InterleavedList(
         build_http_client(settings, transport=MockTransport(fake_keitaro.handle)),
         save_removing_offer_two,
     )
     async with session_factory() as session:
-        await get_campaign_state(session, racing, 5)
+        await get_campaign_state(session, racing, locks, 5)
     await racing.aclose()
 
     assert await seen(session_factory) == {1}
     assert await history(session_factory) == {}
     async with session_factory() as session:
-        await get_campaign_state(session, keitaro, 5)
+        await get_campaign_state(session, keitaro, locks, 5)
     assert await seen(session_factory) == {1}
+    assert await history(session_factory) == {}
+    await keitaro.aclose()
+
+
+@pytest.mark.parametrize("current", [[(1, 50), (2, 50)], []])
+async def test_an_unchanged_or_empty_read_blocks_older_snapshots(
+    settings: Settings,
+    fake_keitaro: FakeKeitaro,
+    session_factory: async_sessionmaker[AsyncSession],
+    current: list[tuple[int, int]],
+) -> None:
+    seed_stream(fake_keitaro)
+    locks = StreamLocks()
+    keitaro, _ = make_client(settings, fake_keitaro.handle)
+    fake_keitaro.set_offers(50, current)
+    async with session_factory() as session:
+        await get_campaign_state(session, keitaro, locks, 5)
+
+    async def read_newer_snapshot() -> None:
+        fake_keitaro.set_offers(50, current)
+        async with session_factory() as other:
+            await get_campaign_state(other, keitaro, locks, 5)
+
+    fake_keitaro.set_offers(50, [(1, 100)])
+    racing = InterleavedList(
+        build_http_client(settings, transport=MockTransport(fake_keitaro.handle)),
+        read_newer_snapshot,
+    )
+    async with session_factory() as session:
+        await get_campaign_state(session, racing, locks, 5)
+    await racing.aclose()
+
+    assert await seen(session_factory) == {offer_id for offer_id, _ in current}
+    assert await history(session_factory) == {}
+    async with session_factory() as session:
+        await get_campaign_state(session, keitaro, locks, 5)
     assert await history(session_factory) == {}
     await keitaro.aclose()
 

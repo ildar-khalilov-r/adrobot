@@ -17,13 +17,18 @@ from adrobot.errors import (
     StreamSaveError,
 )
 from adrobot.keitaro.client import STREAM_NOT_FOUND, KeitaroClient, is_missing_resource
-from adrobot.keitaro.models import OfferEntryIn, Stream
-from adrobot.models import EDITOR_ORIGIN, RemovedOffer, StreamOfferPin
+from adrobot.keitaro.models import NEW_OFFER_STATE, OfferEntryIn, Stream
+from adrobot.models import (
+    EDITOR_ORIGIN,
+    PinWrite,
+    RemovedOffer,
+    StreamOfferPin,
+    upsert_stream_offer_pins,
+)
 from adrobot.services.editor import LANDINGS, StreamState, stream_states
 from adrobot.services.seen_offers import set_seen
 from adrobot.services.shares import DraftOffer, validate_draft
-
-NEW_OFFER_STATE = "active"
+from adrobot.services.stream_locks import StreamLocks
 
 
 @dataclass(frozen=True)
@@ -70,7 +75,11 @@ def build_entries(draft: Sequence[DraftOffer], current: Stream) -> list[OfferEnt
 
 
 async def save_stream(
-    session: AsyncSession, keitaro: KeitaroClient, stream_id: int, draft: StreamDraft
+    session: AsyncSession,
+    keitaro: KeitaroClient,
+    locks: StreamLocks,
+    stream_id: int,
+    draft: StreamDraft,
 ) -> StreamState:
     """Validate `draft`, save it to Keitaro, then record pins and history, and return the stream.
 
@@ -78,29 +87,30 @@ async def save_stream(
     an unknown stream or one that is not a `landings` stream (D6), all before the Keitaro `PUT`; a
     Keitaro failure raises `StreamSaveError` and persists nothing.
 
-    IMPORTANT: no DML runs before the `PUT`, so the SQLite write lock is never held across the
-    network call (D11). The one commit (D16) follows the `PUT`; a concurrent save that wins the pin
-    or history rows then raises `ConflictError` with Keitaro already updated (A10). The response is
-    built after the commit, so a failing read-back cannot undo a save Keitaro already holds.
+    IMPORTANT: the stream lock spans the upstream read and write and the local commit. SQLite's
+    write lock begins after the PUT (D11).
     """
     validate_draft(draft.offers)
     overlap = sorted(draft.live_ids.intersection(draft.removed_ids))
     if overlap:
         raise InvalidInputError(f"Offers cannot be both in the stream and removed: {overlap}")
-    current = await _read_stream(keitaro, stream_id)
-    await _check_removed_ids(keitaro, current, draft)
-    try:
-        saved = await keitaro.replace_stream_offers(stream_id, build_entries(draft.offers, current))
-    except KeitaroError as exc:
-        raise StreamSaveError("update_stream", exc) from exc
-    try:
-        await _stage(session, stream_id, draft)
-        await session.commit()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise ConflictError(f"Stream {stream_id} was changed by another save; retry") from exc
-    [state] = await stream_states(session, [saved])
-    return state
+    async with locks.hold(stream_id):
+        current = await _read_stream(keitaro, stream_id)
+        await _check_removed_ids(keitaro, current, draft)
+        try:
+            saved = await keitaro.replace_stream_offers(
+                stream_id, build_entries(draft.offers, current)
+            )
+        except KeitaroError as exc:
+            raise StreamSaveError("update_stream", exc) from exc
+        try:
+            await _stage(session, stream_id, draft, datetime.now(UTC))
+            await session.commit()
+        except IntegrityError as exc:
+            await session.rollback()
+            raise ConflictError(f"Stream {stream_id} was changed by another save; retry") from exc
+        [state] = await stream_states(session, [saved])
+        return state
 
 
 async def _check_removed_ids(keitaro: KeitaroClient, current: Stream, draft: StreamDraft) -> None:
@@ -133,7 +143,7 @@ async def _read_stream(keitaro: KeitaroClient, stream_id: int) -> Stream:
     return stream
 
 
-async def _stage(session: AsyncSession, stream_id: int, draft: StreamDraft) -> None:
+async def _stage(session: AsyncSession, stream_id: int, draft: StreamDraft, now: datetime) -> None:
     """Make pins, history and seen offers match the draft in the open transaction; never commits.
 
     NOTE: the seen offers become the saved list, so an offer removed here, or removed completely,
@@ -149,14 +159,8 @@ async def _stage(session: AsyncSession, stream_id: int, draft: StreamDraft) -> N
             StreamOfferPin.offer_id.not_in([offer.offer_id for offer in pinned]),
         )
     )
-    await upsert_by_stream_offer(
-        session,
-        StreamOfferPin,
-        [
-            {"stream_id": stream_id, "offer_id": offer.offer_id, "share": offer.share}
-            for offer in pinned
-        ],
-        lambda excluded: {"share": excluded.share},
+    await upsert_stream_offer_pins(
+        session, [PinWrite(stream_id, offer.offer_id, offer.share) for offer in pinned]
     )
     cleared = draft.live_ids.union(draft.removed_completely)
     await session.execute(
@@ -164,7 +168,6 @@ async def _stage(session: AsyncSession, stream_id: int, draft: StreamDraft) -> N
             RemovedOffer.stream_id == stream_id, RemovedOffer.offer_id.in_(cleared)
         )
     )
-    now = datetime.now(UTC)
     removed = {offer.offer_id: offer.pinned_share for offer in draft.removed}
     await upsert_by_stream_offer(
         session,

@@ -216,14 +216,31 @@ async def test_error_status_carries_keitaro_message(settings: Settings) -> None:
     assert not isinstance(caught.value, KeitaroBlockedError)
 
 
-async def test_error_with_non_json_body_keeps_an_excerpt(settings: Settings) -> None:
+async def test_error_with_non_json_body_keeps_a_safe_diagnostic(settings: Settings) -> None:
     client, _ = make_client(settings, lambda _r: httpx.Response(500, text="x" * 1000))
 
     with pytest.raises(KeitaroError) as caught:
         await client.list_offers()
 
     assert caught.value.status == 500
-    assert len(caught.value.body) < 400
+    assert caught.value.body == "No error message from Keitaro"
+
+
+@pytest.mark.parametrize(
+    "body", [{"token": "private-test-token"}, [{"token": "private-test-token"}]]
+)
+async def test_error_without_known_message_does_not_echo_campaign_body(
+    settings: Settings, body: object
+) -> None:
+    client, _ = make_client(settings, lambda _r: httpx.Response(500, json=body))
+
+    with pytest.raises(KeitaroError) as caught:
+        await client.get_campaign_detail(5)
+
+    assert caught.value.status == 500
+    assert caught.value.endpoint == "GET campaigns/5"
+    assert caught.value.body == "No error message from Keitaro"
+    assert "token" not in str(caught.value)
 
 
 async def test_cloudflare_block_is_a_distinct_error(settings: Settings) -> None:

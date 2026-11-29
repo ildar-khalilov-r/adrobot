@@ -1,6 +1,11 @@
 """Pydantic models of the Keitaro Admin API: only the fields the app uses (plans/plan.md)."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+
+NEW_OFFER_STATE = "active"
 
 
 class KeitaroModel(BaseModel):
@@ -37,6 +42,26 @@ class Campaign(KeitaroModel):
     domain: str | None
 
 
+class CampaignDetail(Campaign):
+    """Fields a campaign exposes to the editor."""
+
+    alias: str
+    type: str
+    group: str
+    cost_type: str
+    cost_value: Decimal
+    cost_currency: str
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def normalize_timestamp(cls, timestamp: datetime) -> datetime:
+        return (
+            timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp.astimezone(UTC)
+        )
+
+
 class StreamOffer(KeitaroModel):
     """An offer entry as Keitaro returns it; `share` is an integer percent."""
 
@@ -45,6 +70,14 @@ class StreamOffer(KeitaroModel):
     offer_id: int
     state: str
     share: int
+
+
+class StreamFilter(KeitaroModel):
+    """A stream filter, e.g. `country` / `accept` / `["GM"]`."""
+
+    name: str
+    mode: str
+    payload: JsonValue
 
 
 class Stream(KeitaroModel):
@@ -57,6 +90,9 @@ class Stream(KeitaroModel):
     state: str
     type: str
     schema_: str = Field(alias="schema")
+    action_type: str | None = None
+    action_payload: str | None = None
+    filters: list[StreamFilter] = Field(default_factory=list[StreamFilter])
     offers: list[StreamOffer]
 
 
@@ -74,15 +110,7 @@ class OfferEntryIn(KeitaroModel):
 
     offer_id: int
     share: int
-    state: str = "active"
-
-
-class StreamFilter(KeitaroModel):
-    """A stream filter as sent on create, e.g. `country` / `accept` / `["GM"]`."""
-
-    name: str
-    mode: str
-    payload: list[str]
+    state: str = NEW_OFFER_STATE
 
 
 class StreamCreate(KeitaroModel):

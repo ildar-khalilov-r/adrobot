@@ -13,6 +13,7 @@ from adrobot.api.lookups import router as lookups_router
 from adrobot.config import Settings, load_settings
 from adrobot.db import create_engine, create_session_factory
 from adrobot.keitaro.client import KeitaroClient, build_http_client
+from adrobot.services.stream_locks import StreamLocks
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await engine.dispose()
 
     app = FastAPI(title="Adrobot", lifespan=lifespan)
+    app.state.stream_locks = StreamLocks()
     register_error_handlers(app)
     app.include_router(health_router)
     app.include_router(campaigns_router)

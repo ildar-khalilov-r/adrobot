@@ -10,6 +10,7 @@ from adrobot.errors import KeitaroBlockedError, KeitaroError
 from adrobot.keitaro.models import (
     Campaign,
     CampaignCreate,
+    CampaignDetail,
     NamedItem,
     Offer,
     OfferEntryIn,
@@ -62,10 +63,10 @@ def _is_cloudflare_block(response: httpx.Response) -> bool:
 
 
 def _error_text(response: httpx.Response) -> str:
-    """Keitaro's `{"error": ...}` message when present, else a body excerpt."""
+    """Read the Keitaro error message without passing raw upstream data to callers."""
     body = _json_object(response)
     message = None if body is None else body.get("error")
-    return _excerpt(message if isinstance(message, str) else response.text)
+    return _excerpt(message) if isinstance(message, str) else "No error message from Keitaro"
 
 
 def is_missing_resource(error: KeitaroError, message: str) -> bool:
@@ -112,6 +113,9 @@ class KeitaroClient:
 
     async def get_campaign(self, campaign_id: int) -> Campaign:
         return await self._request_model("GET", f"campaigns/{campaign_id}", Campaign)
+
+    async def get_campaign_detail(self, campaign_id: int) -> CampaignDetail:
+        return await self._request_model("GET", f"campaigns/{campaign_id}", CampaignDetail)
 
     async def create_campaign(self, campaign: CampaignCreate) -> Campaign:
         return await self._request_model("POST", "campaigns", Campaign, body=campaign)
@@ -185,6 +189,13 @@ class KeitaroClient:
         try:
             return build()
         except ValidationError as exc:
+            errors = exc.errors(include_url=False, include_context=False, include_input=False)
+            issues = [
+                f"{'.'.join(map(str, issue['loc'])) or 'response'}: {issue['type']}"
+                for issue in errors
+            ]
             raise KeitaroError(
-                endpoint, response.status_code, f"unexpected response: {_excerpt(str(exc))}"
-            ) from exc
+                endpoint,
+                response.status_code,
+                f"unexpected response: {_excerpt(', '.join(issues))}",
+            ) from None

@@ -16,7 +16,7 @@ from adrobot.api.schemas import (
 )
 from adrobot.keitaro.client import KeitaroClient
 from adrobot.services.created_campaigns import list_created_campaigns
-from adrobot.services.creator import CampaignSpec, create_campaign
+from adrobot.services.creator import create_campaign
 
 router = APIRouter(prefix="/api", tags=["campaigns"])
 
@@ -34,14 +34,13 @@ async def create_campaign_route(
     session: Annotated[AsyncSession, Depends(get_session)],
     keitaro: Annotated[KeitaroClient, Depends(get_keitaro_client)],
 ) -> CampaignCreated:
-    """Create a Keitaro campaign with a geo stream and an offer stream, or nothing at all."""
-    spec = CampaignSpec(**body.model_dump())
-    result = await create_campaign(session, keitaro, spec)
+    """Create a Keitaro campaign with its geo and offer streams, or roll it back on failure."""
+    result = await create_campaign(session, keitaro, body.to_spec())
     return CampaignCreated(
         campaign_id=result.campaign_id,
+        name=body.name,
         geo_stream_id=result.geo_stream_id,
         offer_stream_id=result.offer_stream_id,
-        name=spec.name,
     )
 
 

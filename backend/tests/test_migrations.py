@@ -37,8 +37,49 @@ def test_migrations_build_the_schema_the_models_declare(
             "stream_offer_pins",
             "removed_offers",
             "stream_seen_offers",
+            "stream_observations",
         } <= tables
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
+    engine.dispose()
+
+
+def test_stream_observations_backfill_and_preserve_editor_data_on_downgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "migrated.db"
+    config = upgrade_config(database, monkeypatch)
+    command.upgrade(config, "0003")
+    engine = create_engine(f"sqlite:///{database.as_posix()}")
+    older = "2026-11-20 09:00:00.000000"
+    newer = "2026-11-20 10:00:00.000000"
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO stream_seen_offers VALUES (50, 1, :older), (50, 2, :newer)"),
+            {"older": older, "newer": newer},
+        )
+        connection.execute(text("INSERT INTO stream_offer_pins VALUES (50, 2, 40)"))
+        connection.execute(
+            text("INSERT INTO removed_offers VALUES (50, 3, :older, 'keitaro', 25)"),
+            {"older": older},
+        )
+
+    command.upgrade(config, "head")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT * FROM stream_observations")).all() == [(50, newer)]
+
+    command.downgrade(config, "0003")
+    with engine.connect() as connection:
+        assert not inspect(connection).has_table("stream_observations")
+        assert connection.execute(
+            text("SELECT * FROM stream_seen_offers ORDER BY offer_id")
+        ).all() == [
+            (50, 1, older),
+            (50, 2, newer),
+        ]
+        assert connection.execute(text("SELECT * FROM stream_offer_pins")).all() == [(50, 2, 40)]
+        assert connection.execute(text("SELECT * FROM removed_offers")).all() == [
+            (50, 3, older, "keitaro", 25)
+        ]
     engine.dispose()
 
 

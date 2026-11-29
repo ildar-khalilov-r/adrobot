@@ -1,13 +1,15 @@
 """Application settings; the only module that reads the environment."""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field, ValidationError
+from pydantic import AnyHttpUrl, Field, TypeAdapter, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = BACKEND_DIR.parent / ".env"
 DEFAULT_DATABASE_URL = f"sqlite+aiosqlite:///{(BACKEND_DIR / 'adrobot.db').as_posix()}"
+_HTTP_URL = TypeAdapter(AnyHttpUrl)
 
 
 class ConfigError(Exception):
@@ -23,6 +25,19 @@ class Settings(BaseSettings):
     keitaro_api_key: str = Field(min_length=1)
     database_url: str = DEFAULT_DATABASE_URL
 
+    @field_validator("keitaro_api")
+    @classmethod
+    def validate_keitaro_api(cls, value: str) -> str:
+        """Require an absolute HTTP(S) URL for the Keitaro client."""
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            raise ValueError("must be an absolute HTTP(S) URL") from None
+        if value != value.strip() or parts.scheme not in {"http", "https"} or not parts.hostname:
+            raise ValueError("must be an absolute HTTP(S) URL")
+        _HTTP_URL.validate_python(value)
+        return value
+
 
 def load_settings(env_file: Path | None = ENV_FILE) -> Settings:
     """Build settings from the environment and `env_file`, naming every bad one on failure."""
@@ -34,4 +49,4 @@ def load_settings(env_file: Path | None = ENV_FILE) -> Settings:
             f"{'.'.join(str(part) for part in error['loc']).upper()} ({error['msg']})"
             for error in exc.errors()
         )
-        raise ConfigError(f"Invalid configuration: {problems}") from exc
+        raise ConfigError(f"Invalid configuration: {problems}") from None

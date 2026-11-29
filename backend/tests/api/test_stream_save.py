@@ -1,12 +1,19 @@
+import asyncio
 from datetime import datetime
 
 import pytest
-from httpx import AsyncClient, Response
+from httpx import AsyncClient, MockTransport, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from adrobot.config import Settings
+from adrobot.keitaro.client import KeitaroClient, build_http_client
 from adrobot.models import RemovedOffer, StreamOfferPin
+from adrobot.services.editor import StreamState
+from adrobot.services.shares import DraftOffer
+from adrobot.services.stream_locks import StreamLocks
+from adrobot.services.stream_save import StreamDraft, save_stream
 from tests.support import NOW, FakeKeitaro, seed
 
 URL = "/api/streams/50/offers"
@@ -70,6 +77,9 @@ async def test_save_puts_offers_persists_pins_and_returns_the_stream(
 
     assert response.status_code == 200
     body = response.json()
+    assert (body["schema"], body["type"], body["filters"]) == ("landings", "regular", [])
+    assert body["action_type"] is None
+    assert body["action_payload"] is None
     assert [(o["offer_id"], o["share"], o["pinned"]) for o in body["offers"]] == [
         (1, 70, True),
         (2, 30, False),
@@ -80,6 +90,50 @@ async def test_save_puts_offers_persists_pins_and_returns_the_stream(
         {"offer_id": 2, "share": 30, "state": "active"},
     ]
     assert await pins(session_factory) == {1: 70}
+
+
+async def test_same_stream_saves_serialize_the_upstream_read_and_local_commit(
+    settings: Settings, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    fake = FakeKeitaro()
+    seed_stream(fake)
+    first_applied = asyncio.Event()
+    release_first = asyncio.Event()
+    second_started = asyncio.Event()
+
+    async def handler(request: Request) -> Response:
+        response = fake.handle(request)
+        if request.method == "PUT" and len(fake.calls) == 2:
+            first_applied.set()
+            await release_first.wait()
+        return response
+
+    locks = StreamLocks()
+    async with build_http_client(settings, transport=MockTransport(handler)) as upstream:
+        keitaro = KeitaroClient(upstream)
+
+        async def run_save(share: int) -> StreamState:
+            draft = StreamDraft(
+                [DraftOffer(1, share, True), DraftOffer(2, 100 - share, False)], [], []
+            )
+            async with session_factory() as session:
+                if share == 60:
+                    second_started.set()
+                return await save_stream(session, keitaro, locks, 50, draft)
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            first = group.create_task(run_save(70))
+            await first_applied.wait()
+            second = group.create_task(run_save(60))
+            await second_started.wait()
+            assert fake.calls == ["GET streams/50", "PUT streams/50"]
+            release_first.set()
+
+    assert fake.calls == ["GET streams/50", "PUT streams/50"] * 2
+    assert first.result().offers[0].pinned_share == 70
+    assert second.result().offers[0].pinned_share == 60
+    assert fake.offers_sent(50)[0]["share"] == 60
+    assert await pins(session_factory) == {1: 60}
 
 
 @pytest.mark.parametrize(

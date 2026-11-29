@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from adrobot.errors import KeitaroError, NotFoundError
 from adrobot.keitaro.client import CAMPAIGN_NOT_FOUND, KeitaroClient, is_missing_resource
-from adrobot.keitaro.models import Campaign, Stream
+from adrobot.keitaro.models import Campaign, CampaignDetail, Stream, StreamFilter
 from adrobot.models import RemovedOffer, StreamOfferPin
 from adrobot.services.seen_offers import reconcile_seen
+from adrobot.services.stream_locks import StreamLocks
 
 LANDINGS = "landings"
 
@@ -40,21 +41,26 @@ class RemovedOfferState:
 
 @dataclass(frozen=True)
 class StreamState:
-    """One `landings` stream: live offers, their pins, and its removal history (newest first)."""
+    """A stream's fields and its editable offers and removal history, if any."""
 
     id: int
     name: str
     position: int
     state: str
+    type: str
+    schema_: str
+    action_type: str | None
+    action_payload: str | None
+    filters: list[StreamFilter]
     offers: list[OfferState]
     removed: list[RemovedOfferState]
 
 
 @dataclass(frozen=True)
 class CampaignState:
-    """A campaign and its `landings` streams (D6)."""
+    """A campaign and all its streams in position order."""
 
-    campaign: Campaign
+    campaign: CampaignDetail
     streams: list[StreamState]
 
 
@@ -64,20 +70,20 @@ async def list_campaigns(keitaro: KeitaroClient, offset: int, limit: int) -> lis
 
 
 async def get_campaign_state(
-    session: AsyncSession, keitaro: KeitaroClient, campaign_id: int
+    session: AsyncSession, keitaro: KeitaroClient, locks: StreamLocks, campaign_id: int
 ) -> CampaignState:
-    """Load a campaign and the editor state of each of its `landings` streams.
+    """Load a campaign and all its streams, including editor state for `landings` streams.
 
     NOTE: raises `NotFoundError` when Keitaro answers `Campaign not found`; any other Keitaro
     failure stays a `KeitaroError`.
 
-    IMPORTANT: this read writes. It records offers that left a stream since we last saw it and
-    commits once (D17), and only when something changed. The write is idempotent, so a repeated or
-    concurrent read changes nothing.
+    IMPORTANT: this read records fresh stream observations and commits them once (D17).
     """
     fetched_at = datetime.now(UTC)
     async with asyncio.TaskGroup() as group:
-        campaign_task = group.create_task(_keitaro_outcome(keitaro.get_campaign(campaign_id)))
+        campaign_task = group.create_task(
+            _keitaro_outcome(keitaro.get_campaign_detail(campaign_id))
+        )
         streams_task = group.create_task(_keitaro_outcome(keitaro.list_streams(campaign_id)))
     campaign = campaign_task.result()
     if isinstance(campaign, KeitaroError):
@@ -87,10 +93,12 @@ async def get_campaign_state(
     all_streams = streams_task.result()
     if isinstance(all_streams, KeitaroError):
         raise all_streams
-    streams = [s for s in all_streams if s.schema_ == LANDINGS]
-    if await reconcile_seen(session, streams, fetched_at, datetime.now(UTC)):
-        await session.commit()
-    return CampaignState(campaign, await stream_states(session, streams))
+    landings = [stream for stream in all_streams if stream.schema_ == LANDINGS]
+    streams = sorted(all_streams, key=lambda stream: stream.position)
+    async with locks.hold(*(stream.id for stream in landings)):
+        if await reconcile_seen(session, landings, fetched_at, datetime.now(UTC)):
+            await session.commit()
+        return CampaignState(campaign, await stream_states(session, streams))
 
 
 async def _keitaro_outcome[T](call: Awaitable[T]) -> T | KeitaroError:
@@ -106,14 +114,14 @@ async def _keitaro_outcome[T](call: Awaitable[T]) -> T | KeitaroError:
 
 
 async def stream_states(session: AsyncSession, streams: list[Stream]) -> list[StreamState]:
-    """Join `streams` with their pins and history using two queries for all of them.
+    """Join `landings` streams with their pins and history using two queries.
 
     IMPORTANT: a pin whose offer is no longer in the stream is left out (A8), and so is a history
     row whose offer is in the stream again (it was added directly in Keitaro, A7).
     """
-    if not streams:
-        return []
-    stream_ids = [stream.id for stream in streams]
+    stream_ids = [stream.id for stream in streams if stream.schema_ == LANDINGS]
+    if not stream_ids:
+        return [_stream_state(stream, {}, []) for stream in streams]
     pins = (
         await session.scalars(
             select(StreamOfferPin).where(StreamOfferPin.stream_id.in_(stream_ids))
@@ -136,12 +144,18 @@ async def stream_states(session: AsyncSession, streams: list[Stream]) -> list[St
 def _stream_state(
     stream: Stream, pinned_shares: dict[tuple[int, int], int], removed: list[RemovedOffer]
 ) -> StreamState:
-    live_ids = {entry.offer_id for entry in stream.offers}
+    offers = stream.offers if stream.schema_ == LANDINGS else []
+    live_ids = {entry.offer_id for entry in offers}
     return StreamState(
         id=stream.id,
         name=stream.name,
         position=stream.position,
         state=stream.state,
+        type=stream.type,
+        schema_=stream.schema_,
+        action_type=stream.action_type,
+        action_payload=stream.action_payload,
+        filters=stream.filters,
         offers=[
             OfferState(
                 offer_id=entry.offer_id,
@@ -150,7 +164,7 @@ def _stream_state(
                 pinned=(stream.id, entry.offer_id) in pinned_shares,
                 pinned_share=pinned_shares.get((stream.id, entry.offer_id)),
             )
-            for entry in stream.offers
+            for entry in offers
         ],
         removed=[
             RemovedOfferState(row.offer_id, row.removed_at, row.origin, row.pinned_share)

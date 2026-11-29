@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from adrobot.config import Settings
 from adrobot.keitaro.client import KeitaroClient
+from adrobot.services.stream_locks import StreamLocks
 
 
 def get_settings(request: Request) -> Settings:
@@ -26,6 +27,12 @@ def get_keitaro_client(request: Request) -> KeitaroClient:
     """Return the Keitaro client created at startup, shared by all requests."""
     client: KeitaroClient = request.app.state.keitaro
     return client
+
+
+def get_stream_locks(request: Request) -> StreamLocks:
+    """Return the app's shared per-stream locks."""
+    locks: StreamLocks = request.app.state.stream_locks
+    return locks
 
 
 async def get_session(

@@ -65,10 +65,18 @@ class FakeKeitaro:
             "id": campaign_id,
             "name": name,
             "state": state,
+            "alias": f"campaign-{campaign_id}",
+            "type": "position",
             "group_id": 1,
+            "group": "Test group",
             "traffic_source_id": 1,
             "domain_id": None,
             "domain": None,
+            "cost_type": "CPC",
+            "cost_value": "0.125",
+            "cost_currency": "USD",
+            "created_at": "2026-11-20 10:00:00",
+            "updated_at": "2026-11-20T13:35:00+03:00",
         }
 
     def add_stream(
@@ -78,6 +86,10 @@ class FakeKeitaro:
         offers: list[tuple[int, int]] | None = None,
         schema: str = "landings",
         position: int = 1,
+        *,
+        filters: list[dict[str, object]] | None = None,
+        action_type: str | None = None,
+        action_payload: str | None = None,
     ) -> None:
         """Add a stream to `GET campaigns/<id>/streams`; `offers` are `(offer_id, share)` pairs."""
         entries = [
@@ -99,6 +111,9 @@ class FakeKeitaro:
                 "state": "active",
                 "type": "regular",
                 "schema": schema,
+                "filters": filters or [],
+                "action_type": action_type,
+                "action_payload": action_payload,
                 "offers": entries,
             }
         )
@@ -144,12 +159,18 @@ class FakeKeitaro:
         if label in self.malformed:
             return httpx.Response(200, json={"id": "not-a-number"})
         if label == "campaign":
-            campaign = {**body, "id": self.CAMPAIGN_ID, "state": "active", "domain": None}
+            self.add_campaign(self.CAMPAIGN_ID, cast(str, body["name"]))
+            campaign = self.campaigns[self.CAMPAIGN_ID]
+            campaign.update(body)
+            self.streams[self.CAMPAIGN_ID] = []
             return httpx.Response(200, json=campaign)
         if label in ("geo_stream", "offer_stream"):
-            return httpx.Response(200, json=self._stream(label, body))
+            return httpx.Response(200, json=self._create_stream(body))
         if label == "delete_campaign":
-            self.deleted_campaign_ids.append(int(path.removeprefix("campaigns/")))
+            campaign_id = int(path.removeprefix("campaigns/"))
+            self.deleted_campaign_ids.append(campaign_id)
+            self.campaigns.pop(campaign_id, None)
+            self.streams.pop(campaign_id, None)
             return httpx.Response(204)
         if label == "GET campaigns" and self.campaigns:
             return httpx.Response(200, json=self._campaign_page(request))
@@ -198,11 +219,20 @@ class FakeKeitaro:
             return "delete_campaign"
         return f"{method} {path}"
 
-    def _stream(self, label: str, body: dict[str, object]) -> dict[str, object]:
-        stream_id = self.GEO_STREAM_ID if label == "geo_stream" else self.OFFER_STREAM_ID
+    def _create_stream(self, body: dict[str, object]) -> dict[str, object]:
+        streams = self.streams[cast(int, body["campaign_id"])]
+        stream_id = self.GEO_STREAM_ID + len(streams)
         entries = cast(list[dict[str, object]], body.get("offers") or [])
         offers = [
             {**entry, "id": 1000 + index, "stream_id": stream_id}
             for index, entry in enumerate(entries)
         ]
-        return {**body, "id": stream_id, "position": 1, "state": "active", "offers": offers}
+        stream = {
+            **body,
+            "id": stream_id,
+            "position": len(streams) + 1,
+            "state": "active",
+            "offers": offers,
+        }
+        streams.append(stream)
+        return stream

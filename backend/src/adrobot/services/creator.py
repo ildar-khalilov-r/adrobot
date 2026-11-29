@@ -1,4 +1,4 @@
-"""Campaign creation: a Keitaro campaign, its geo stream and its offer stream, or nothing."""
+"""Create a campaign with its geo stream and offer stream in Keitaro, then record their metadata."""
 
 import asyncio
 import logging
@@ -15,13 +15,22 @@ from adrobot.keitaro.models import (
     StreamCreate,
     StreamFilter,
 )
-from adrobot.models import CreatedCampaign
+from adrobot.models import CreatedCampaign, PinWrite, upsert_stream_offer_pins
 from adrobot.services.seen_offers import set_seen
+from adrobot.services.shares import DraftOffer
 
 logger = logging.getLogger(__name__)
 
-GEO_REDIRECT_URL = "https://google.com"
-OFFER_SHARE = 100
+
+@dataclass(frozen=True)
+class GeoStreamSpec:
+    geo: str
+    url: str
+
+
+@dataclass(frozen=True)
+class OfferStreamSpec:
+    offers: list[DraftOffer]
 
 
 @dataclass(frozen=True)
@@ -29,11 +38,11 @@ class CampaignSpec:
     """The validated inputs of one creation."""
 
     name: str
-    geo: str
-    offer_id: int
     domain_id: int
     group_id: int
     traffic_source_id: int
+    geo_stream: GeoStreamSpec
+    offer_stream: OfferStreamSpec
 
 
 @dataclass(frozen=True)
@@ -48,7 +57,7 @@ class CreationResult:
 async def create_campaign(
     session: AsyncSession, keitaro: KeitaroClient, spec: CampaignSpec
 ) -> CreationResult:
-    """Create the campaign, then the geo stream above the offer stream (A5), then record it.
+    """Create the campaign, its geo stream, then its offer stream, then record it.
 
     NOTE: any failure after the campaign exists deletes it (D5). The local row is added and
     committed once, after every Keitaro call has succeeded (D16).
@@ -56,8 +65,8 @@ async def create_campaign(
     IMPORTANT: raises `CampaignCreationError` naming the failed step. Any other failure after the
     campaign exists (a database error, a cancelled request) deletes it too and re-raises as is.
     """
-    step: CreationStep = "campaign"
     campaign_id: int | None = None
+    step: CreationStep = "campaign"
     try:
         campaign = await keitaro.create_campaign(
             CampaignCreate(
@@ -70,27 +79,10 @@ async def create_campaign(
         campaign_id = campaign.id
 
         step = "geo_stream"
-        geo_stream = await keitaro.create_stream(
-            StreamCreate(
-                campaign_id=campaign_id,
-                name=f"Geo {spec.geo}",
-                type="regular",
-                schema="redirect",
-                action_type="http",
-                action_payload=GEO_REDIRECT_URL,
-                filters=[StreamFilter(name="country", mode="accept", payload=[spec.geo])],
-            )
-        )
-
+        geo_stream = await keitaro.create_stream(_geo_stream_body(campaign_id, spec.geo_stream))
         step = "offer_stream"
         offer_stream = await keitaro.create_stream(
-            StreamCreate(
-                campaign_id=campaign_id,
-                name="Offers",
-                type="default",
-                schema="landings",
-                offers=[OfferEntryIn(offer_id=spec.offer_id, share=OFFER_SHARE)],
-            )
+            _offer_stream_body(campaign_id, spec.offer_stream)
         )
     except KeitaroError as exc:
         orphaned = await _delete_quietly(keitaro, campaign_id)
@@ -100,10 +92,8 @@ async def create_campaign(
         await _delete_quietly(keitaro, campaign_id)
         raise
 
-    created_at = datetime.now(UTC)
-    session.add(CreatedCampaign(keitaro_campaign_id=campaign_id, created_at=created_at))
     try:
-        await set_seen(session, offer_stream.id, [spec.offer_id], created_at)
+        await _stage_creation(session, campaign_id, offer_stream.id, spec.offer_stream)
         await session.commit()
     except BaseException:
         try:
@@ -113,6 +103,44 @@ async def create_campaign(
         raise
     return CreationResult(
         campaign_id=campaign_id, geo_stream_id=geo_stream.id, offer_stream_id=offer_stream.id
+    )
+
+
+def _geo_stream_body(campaign_id: int, spec: GeoStreamSpec) -> StreamCreate:
+    return StreamCreate(
+        campaign_id=campaign_id,
+        name=f"Geo {spec.geo}",
+        type="regular",
+        schema="redirect",
+        action_type="http",
+        action_payload=spec.url,
+        filters=[StreamFilter(name="country", mode="accept", payload=[spec.geo])],
+    )
+
+
+def _offer_stream_body(campaign_id: int, spec: OfferStreamSpec) -> StreamCreate:
+    return StreamCreate(
+        campaign_id=campaign_id,
+        name="Offers",
+        type="default",
+        schema="landings",
+        offers=[OfferEntryIn(offer_id=offer.offer_id, share=offer.share) for offer in spec.offers],
+    )
+
+
+async def _stage_creation(
+    session: AsyncSession, campaign_id: int, offer_stream_id: int, spec: OfferStreamSpec
+) -> None:
+    created_at = datetime.now(UTC)
+    session.add(CreatedCampaign(keitaro_campaign_id=campaign_id, created_at=created_at))
+    await set_seen(session, offer_stream_id, [offer.offer_id for offer in spec.offers], created_at)
+    await upsert_stream_offer_pins(
+        session,
+        [
+            PinWrite(offer_stream_id, offer.offer_id, offer.share)
+            for offer in spec.offers
+            if offer.pinned
+        ],
     )
 
 

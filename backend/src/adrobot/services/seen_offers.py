@@ -5,17 +5,57 @@ from collections.abc import Collection
 from datetime import datetime
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from adrobot.db import upsert_by_stream_offer
 from adrobot.keitaro.models import Stream
-from adrobot.models import KEITARO_ORIGIN, RemovedOffer, StreamOfferPin, StreamSeenOffer
+from adrobot.models import (
+    KEITARO_ORIGIN,
+    RemovedOffer,
+    StreamObservation,
+    StreamOfferPin,
+    StreamSeenOffer,
+)
+
+
+async def _claim_observations(
+    session: AsyncSession,
+    stream_ids: Collection[int],
+    observed_at: datetime,
+    *,
+    accept_equal: bool = False,
+) -> set[int]:
+    """Claim all newer observations in the transaction and return their stream IDs."""
+    statement = insert(StreamObservation).values(
+        [{"stream_id": stream_id, "observed_at": observed_at} for stream_id in stream_ids]
+    )
+    previous = StreamObservation.observed_at
+    incoming = statement.excluded.observed_at
+    accepted = await session.scalars(
+        statement.on_conflict_do_update(
+            index_elements=[StreamObservation.stream_id],
+            set_={"observed_at": incoming},
+            where=previous <= incoming if accept_equal else previous < incoming,
+        ).returning(StreamObservation.stream_id)
+    )
+    return set(accepted)
 
 
 async def set_seen(
     session: AsyncSession, stream_id: int, offer_ids: Collection[int], seen_at: datetime
 ) -> None:
-    """Make the seen ids of `stream_id` equal `offer_ids`, stamped `seen_at`; never commits."""
+    """Record the offer set and observation from a completed create or save.
+
+    IMPORTANT: a known upstream write supersedes an observation with the same timestamp.
+    """
+    if await _claim_observations(session, [stream_id], seen_at, accept_equal=True):
+        await _replace_seen_ids(session, stream_id, offer_ids, seen_at)
+
+
+async def _replace_seen_ids(
+    session: AsyncSession, stream_id: int, offer_ids: Collection[int], seen_at: datetime
+) -> None:
     ids = list(offer_ids)
     await session.execute(
         delete(StreamSeenOffer).where(
@@ -35,39 +75,35 @@ async def reconcile_seen(
 ) -> bool:
     """Record each offer that left a stream since we last saw it, then remember what is there now.
 
-    Returns whether it staged any write, so the caller commits only then.
+    NOTE: returns whether it staged an observation for the caller to commit.
 
     IMPORTANT: a vanished offer gets a `removed_offers` row with origin `keitaro` and `removed_at`
     set to `now`, when we noticed it. An existing row keeps its `removed_at` and `origin`; its
-    `pinned_share` is kept, or filled in from the vanishing pin. Two concurrent reads, or an offer
-    already in the history, never fail. Never commits.
+    `pinned_share` is filled in from the vanishing pin when there is one.
 
     IMPORTANT: a vanished offer's pin moves into its history row as `pinned_share` and the pin row
     is deleted, so bringing the offer back restores the pin.
 
-    IMPORTANT: `fetched_at` is when the read began fetching `streams` from Keitaro. A stream whose
-    seen rows were stamped after that was saved or read by someone else meanwhile, so this view of
-    it is stale and the stream is left alone until the next read.
-
-    IMPORTANT: a stream whose seen set already equals its live set is not rewritten, so its
-    `seen_at` stays as it was. That is safe because the stale check only needs a save or a create
-    to move `seen_at` past a concurrent read's `fetched_at`, and both still stamp it.
+    IMPORTANT: atomically claim `fetched_at` before reading the previous offer set. A newer save
+    or read can supersede this snapshot even when its offer set was unchanged or empty.
     """
     if not streams:
         return False
-    rows = await session.scalars(
-        select(StreamSeenOffer).where(StreamSeenOffer.stream_id.in_([s.id for s in streams]))
+    accepted = await _claim_observations(session, {stream.id for stream in streams}, fetched_at)
+    if not accepted:
+        return False
+    rows = await session.execute(
+        select(StreamSeenOffer.stream_id, StreamSeenOffer.offer_id).where(
+            StreamSeenOffer.stream_id.in_(accepted)
+        )
     )
     seen: defaultdict[int, set[int]] = defaultdict(set)
-    stale: set[int] = set()
-    for row in rows:
-        seen[row.stream_id].add(row.offer_id)
-        if row.seen_at > fetched_at:
-            stale.add(row.stream_id)
+    for stream_id, offer_id in rows:
+        seen[stream_id].add(offer_id)
     live = {
         stream.id: {entry.offer_id for entry in stream.offers}
         for stream in streams
-        if stream.id not in stale
+        if stream.id in accepted
     }
     changed = [stream_id for stream_id, offers in live.items() if offers != seen[stream_id]]
     vanished = [
@@ -106,5 +142,5 @@ async def reconcile_seen(
             if (stream_id, offer_id) in pins:
                 await session.delete(pins[stream_id, offer_id])
     for stream_id in changed:
-        await set_seen(session, stream_id, live[stream_id], now)
-    return bool(changed)
+        await _replace_seen_ids(session, stream_id, live[stream_id], fetched_at)
+    return True

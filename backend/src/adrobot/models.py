@@ -1,11 +1,14 @@
 """Persisted models: what Keitaro can't hold for us (`plans/plan.md` D2)."""
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from adrobot.db import Base, UTCDateTime
+from adrobot.db import Base, UTCDateTime, upsert_by_stream_offer
 
 
 class CreatedCampaign(Base):
@@ -27,6 +30,26 @@ class StreamOfferPin(Base):
     stream_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     offer_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     share: Mapped[int]
+
+
+@dataclass(frozen=True)
+class PinWrite:
+    stream_id: int
+    offer_id: int
+    share: int
+
+
+async def upsert_stream_offer_pins(session: AsyncSession, pins: Sequence[PinWrite]) -> None:
+    """Insert or update pinned shares in the open transaction."""
+    await upsert_by_stream_offer(
+        session,
+        StreamOfferPin,
+        [
+            {"stream_id": pin.stream_id, "offer_id": pin.offer_id, "share": pin.share}
+            for pin in pins
+        ],
+        lambda excluded: {"share": excluded.share},
+    )
 
 
 EDITOR_ORIGIN = "editor"
@@ -60,8 +83,7 @@ class RemovedOffer(Base):
 class StreamSeenOffer(Base):
     """An offer id a stream held when we last read or saved it; ids only (D17).
 
-    IMPORTANT: `seen_at` is when a writer stamped the row, so a read whose Keitaro fetch started
-    earlier can tell its view is stale and leave the stream alone.
+    NOTE: `seen_at` records when the offer set was last written, including for a downgrade to 0003.
     """
 
     __tablename__ = "stream_seen_offers"
@@ -69,3 +91,12 @@ class StreamSeenOffer(Base):
     stream_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     offer_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     seen_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class StreamObservation(Base):
+    """The latest accepted observation of an offer stream, including an empty stream."""
+
+    __tablename__ = "stream_observations"
+
+    stream_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    observed_at: Mapped[datetime] = mapped_column(UTCDateTime())
