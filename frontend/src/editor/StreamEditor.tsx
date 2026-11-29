@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { useLanguage } from "@/i18n/language";
 
@@ -9,6 +9,7 @@ import {
   ErrorMessage,
   QueryBoundary,
 } from "@/components/StateViews";
+import { useFlaggedIds, type FlagChange } from "@/components/useFlaggedIds";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,7 +48,7 @@ export function StreamEditor({
 }: {
   campaignId: number;
   stream: StreamView;
-  onDirtyChange: (streamId: number, dirty: boolean) => void;
+  onDirtyChange: FlagChange;
 }) {
   const { t } = useLanguage();
   const { draft, dispatch } = useStreamDraft(stream);
@@ -55,6 +56,15 @@ export function StreamEditor({
   const save = useSaveStream(campaignId, stream.id);
   const { dirty, rows } = draftView(draft);
   const issues = dirty ? validateShares(rows, t) : [];
+  const { any: hasRejected, onFlagChange: onRejectedChange } = useFlaggedIds();
+  const [tableEpoch, setTableEpoch] = useState(0);
+  const issueList = issues.length > 0 && (
+    <ul className="list-disc pl-5">
+      {issues.map((issue) => (
+        <li key={issue.kind}>{issue.message}</li>
+      ))}
+    </ul>
+  );
 
   useEffect(() => {
     onDirtyChange(stream.id, dirty);
@@ -70,8 +80,16 @@ export function StreamEditor({
 
   function submit() {
     save.mutate(toSaveRequest(draft), {
-      onSuccess: (saved) => dispatch({ type: "reset", stream: saved }),
+      onSuccess: (saved) => {
+        dispatch({ type: "reset", stream: saved });
+        setTableEpoch((epoch) => epoch + 1);
+      },
     });
+  }
+
+  function discard() {
+    act({ type: "discard" });
+    setTableEpoch((epoch) => epoch + 1);
   }
 
   return (
@@ -104,6 +122,7 @@ export function StreamEditor({
             <EmptyState message={t("This stream has no offers.")} />
           ) : (
             <OffersTable
+              key={tableEpoch}
               rows={rows}
               label={t("Offers of {name}", { name: stream.name })}
               displayOffer={displayOffer}
@@ -114,6 +133,7 @@ export function StreamEditor({
                 act({ type: "setPin", offerId, share })
               }
               onRemove={(offerId) => act({ type: "remove", offerId })}
+              onRejectedChange={onRejectedChange}
               pinProblem={(offerId, share) =>
                 pinProblem(draft, offerId, share, t)
               }
@@ -122,14 +142,10 @@ export function StreamEditor({
           <p className="text-sm font-medium">
             {t("Total: {total}%", { total: draftTotal(rows) })}
           </p>
-          {issues.length > 0 && (
+          {(issues.length > 0 || hasRejected) && (
             <Alert variant="destructive">
               <AlertDescription>
-                <ul className="list-disc pl-5">
-                  {issues.map((issue) => (
-                    <li key={issue.kind}>{issue.message}</li>
-                  ))}
-                </ul>
+                {issueList}
                 <p>{t("Save is disabled until this is fixed.")}</p>
               </AlertDescription>
             </Alert>
@@ -152,7 +168,9 @@ export function StreamEditor({
           {save.error && <ErrorMessage error={save.error} />}
           <div className="flex gap-2">
             <Button
-              disabled={!dirty || issues.length > 0 || save.isPending}
+              disabled={
+                !dirty || issues.length > 0 || hasRejected || save.isPending
+              }
               onClick={submit}
             >
               {save.isPending ? t("Saving…") : t("Save")}
@@ -160,7 +178,7 @@ export function StreamEditor({
             <Button
               variant="outline"
               disabled={!dirty || save.isPending}
-              onClick={() => act({ type: "discard" })}
+              onClick={discard}
             >
               {t("Discard")}
             </Button>

@@ -59,6 +59,20 @@ fails, the campaign is deleted again and the `502` body names the failed `step` 
 - Lookups (offers, domains, groups, traffic sources) are fetched whole and searched in the browser,
   because Keitaro does not page them.
 
+### Example campaigns
+
+Three campaigns made through the Creator during the live walk (`plans/phase-5.2`) stay in the Keitaro
+test environment. Open them from **Campaigns** → **Created here**, or at `/campaigns/<id>/edit`:
+
+- `test_khalilov_campaign1` (#903): the plain Creator result, geo `GB`, the default Google URL and
+  one offer at 100%. Its offer stream was emptied and refilled once to check the empty state.
+- `test_khalilov_campaign2` (#904): geo `DE` with a custom redirect URL, and an offer stream that went
+  through add, pin, remove, bring back and remove completely. Offer 18001 is pinned at 50%, and 18002
+  waits under **Removed** with its 30% pin, so you can bring it back.
+- `test_khalilov_campaign3` (#905): geo `FR`, two offers. One offer was removed directly through the
+  Keitaro API and then brought back in the editor from **Removed**, where it showed as removed in
+  Keitaro. Both offers are in the stream again.
+
 ## Layout
 
 - `backend/`: FastAPI + SQLAlchemy service (uv project, SQLite through aiosqlite, Alembic).
@@ -119,6 +133,13 @@ npm --prefix frontend run dev
 - Bringing an offer back appends it at the bottom of the list.
 - A background refetch can leave a stale "removed at" time on a dirty draft's history.
 - `GET /api/campaigns/{id}` is refetched on tab focus, costing a Keitaro call each time.
-- A typed share that fails validation stays in its input until the field loses focus.
+- In the editor, a pinned share that breaks the pin rules is refused in the field: it stays in the
+  input with its error, never reaches the draft, and Save is disabled. In the Creator, an
+  out-of-range or over-total share is accepted into the form and blocks Create through the stream
+  error; only an emptied field is refused in the field there, and it disables Create.
+- Refused text stays until you fix it, press Escape, or move focus to another field (Tab, another
+  input, an enabled button); the field then restores the share it had when it was focused. Clicking
+  a disabled Save or Create, or blank page, leaves the refused text in place. Discard and a save
+  clear it.
 - The live check against the Keitaro test environment did not drive multi-page campaign paging or
   the 409 and 502 error displays; the offline tests cover both.

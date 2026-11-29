@@ -1,4 +1,3 @@
-import { useCallback, useState } from "react";
 import { useParams } from "react-router-dom";
 
 import { useLanguage } from "@/i18n/language";
@@ -9,6 +8,7 @@ import { StreamCard } from "@/editor/StreamCard";
 import { StreamEditor } from "@/editor/StreamEditor";
 import { useLeaveGuard } from "@/editor/useLeaveGuard";
 import { EmptyState, QueryBoundary } from "@/components/StateViews";
+import { useFlaggedIds } from "@/components/useFlaggedIds";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TextLink } from "@/components/ui/text-link";
 
@@ -24,24 +24,8 @@ export function parseCampaignId(value: string): number | null {
 function CampaignEditor({ campaignId }: { campaignId: number }) {
   const { t } = useLanguage();
   const query = useCampaign(campaignId);
-  const [dirtyStreams, setDirtyStreams] = useState<ReadonlySet<number>>(
-    new Set(),
-  );
-  const onDirtyChange = useCallback((streamId: number, dirty: boolean) => {
-    setDirtyStreams((current) => {
-      if (current.has(streamId) === dirty) {
-        return current;
-      }
-      const next = new Set(current);
-      if (dirty) {
-        next.add(streamId);
-      } else {
-        next.delete(streamId);
-      }
-      return next;
-    });
-  }, []);
-  useLeaveGuard(dirtyStreams.size > 0);
+  const { any: anyDirty, onFlagChange: onDirtyChange } = useFlaggedIds();
+  useLeaveGuard(anyDirty);
   return (
     <QueryBoundary query={query}>
       {(detail) => (

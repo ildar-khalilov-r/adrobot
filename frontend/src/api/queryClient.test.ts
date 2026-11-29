@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError } from "./client";
-import { shouldRetry } from "./queryClient";
+import { createQueryClient, shouldRetry } from "./queryClient";
+
+describe("createQueryClient", () => {
+  it("fetches and mutates even when the browser reports offline", () => {
+    const options = createQueryClient().getDefaultOptions();
+    expect(options.queries?.networkMode).toBe("always");
+    expect(options.mutations?.networkMode).toBe("always");
+  });
+});
 
 describe("shouldRetry", () => {
   it("does not retry a 4xx answer", () => {

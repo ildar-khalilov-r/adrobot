@@ -1,5 +1,6 @@
 import type { KeitaroStep, OfferOption } from "@/api/client";
 import { OfferPicker } from "@/components/OfferPicker";
+import type { FlagChange } from "@/components/useFlaggedIds";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { draftRows, draftTotal, type DraftOffer } from "@/offers/draftOffers";
@@ -81,6 +82,7 @@ function OfferFields({
   displayOffer,
   failedAlertId,
   onChange,
+  onRejectedChange,
 }: {
   selected: DraftOffer[];
   errors: Pick<StreamErrors, "offers">;
@@ -88,6 +90,7 @@ function OfferFields({
   displayOffer: OfferDisplay;
   failedAlertId: string | undefined;
   onChange: (next: DraftOffer[]) => void;
+  onRejectedChange: FlagChange;
 }) {
   const { t } = useLanguage();
   const rows = draftRows({ offers: selected });
@@ -117,6 +120,7 @@ function OfferFields({
               setPin(offerId, pinned ? share : null)
             }
             onShareChange={setPin}
+            onRejectedChange={onRejectedChange}
             onRemove={(offerId) =>
               onChange(selected.filter((offer) => offer.offerId !== offerId))
             }
@@ -149,6 +153,7 @@ export function CreatorStreams({
   failedStep,
   failureId,
   onChange,
+  onRejectedChange,
 }: {
   draft: CreatorDraft;
   errors: StreamErrors;
@@ -156,6 +161,7 @@ export function CreatorStreams({
   failedStep: KeitaroStep | undefined;
   failureId: string;
   onChange: (draft: CreatorDraft) => void;
+  onRejectedChange: FlagChange;
 }) {
   const { t } = useLanguage();
   const displayOffer = offerDisplay(offers, { t });
@@ -181,6 +187,7 @@ export function CreatorStreams({
         displayOffer={displayOffer}
         failedAlertId={alertFor("offer_stream")}
         onChange={(next) => onChange({ ...draft, offers: next })}
+        onRejectedChange={onRejectedChange}
       />
     </section>
   );

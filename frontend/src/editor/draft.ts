@@ -13,7 +13,7 @@ import {
   type DraftOffer,
   type DraftRow,
 } from "@/offers/draftOffers";
-import { TOTAL_SHARE } from "@/offers/shares";
+import { pinRangeMessage, TOTAL_SHARE } from "@/offers/shares";
 
 /** What the last save left behind: the stream the draft is compared with. */
 export type SavedStream = Pick<StreamView, "offers" | "removed">;
@@ -230,9 +230,7 @@ export function pinProblem(
     return null;
   }
   if (issue.kind === "range") {
-    return t("A pinned share must be a whole number from 0 to {max}", {
-      max: TOTAL_SHARE,
-    });
+    return pinRangeMessage(t);
   }
   return t(
     "Pinned shares would total {total}% — at most {max}% ({left}% left)",

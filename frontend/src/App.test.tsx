@@ -1,12 +1,19 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createQueryClient } from "@/api/queryClient";
+
 import { App } from "./App";
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
   localStorage.removeItem("adrobot-language");
   document.documentElement.lang = "en";
@@ -104,5 +111,20 @@ describe("backend status", () => {
     expect(screen.getByRole("banner").textContent).not.toMatch(
       /Bad Gateway|Retry/,
     );
+  });
+
+  it("shows a red offline when the browser is offline and the health fetch rejects", async () => {
+    onlineManager.setOnline(false);
+    stubBackend(() => Promise.reject(new TypeError("Failed to fetch")));
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter>
+          <App />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const badge = await screen.findByText("offline");
+    expect(badge.className).toContain("text-destructive");
   });
 });

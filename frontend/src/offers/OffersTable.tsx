@@ -1,7 +1,8 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
 
 import { useLanguage } from "@/i18n/language";
 
+import type { FlagChange } from "@/components/useFlaggedIds";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,36 +17,84 @@ import {
 
 import type { DraftRow } from "./draftOffers";
 import type { OfferDisplay } from "./offerDisplay";
+import { pinRangeMessage } from "./shares";
 
 interface OfferControls {
   displayOffer: OfferDisplay;
   onPin: (row: DraftRow, pinned: boolean) => void;
   onShareChange: (offerId: number, share: number) => void;
   onRemove: (offerId: number) => void;
+  onRejectedChange: FlagChange;
   pinProblem?: (offerId: number, share: number) => string | null;
 }
 
+/**
+ * A share field that is either synced with the draft or rejected: the typed text stays with its
+ * error until a valid value or a blur, and the owner is told through `onRejectedChange`.
+ *
+ * IMPORTANT: `onRejectedChange` must be stable (see `useFlaggedIds`); the entry is cleared on unmount.
+ */
 function ShareInput({
+  offerId,
   share,
   name,
   onChange,
+  onRejectedChange,
   pinProblem,
 }: {
+  offerId: number;
   share: number;
   name: string;
   onChange: (share: number) => void;
+  onRejectedChange: FlagChange;
   pinProblem?: (share: number) => string | null;
 }) {
   const { t } = useLanguage();
   const [typed, setTyped] = useState<string | null>(null);
-  const problem =
-    typed === null || typed.trim() === "" ? null : pinProblem?.(Number(typed));
+  const [focused, setFocused] = useState(false);
+  const [seenShare, setSeenShare] = useState(share);
+  if (share !== seenShare) {
+    setSeenShare(share);
+    if (!focused) {
+      setTyped(null);
+    }
+  }
+  const problemOf = (text: string) =>
+    text.trim() === ""
+      ? pinRangeMessage(t)
+      : (pinProblem?.(Number(text)) ?? null);
+  const problem = typed === null ? null : problemOf(typed);
+  const rejected = problem !== null;
   const hintId = useId();
+  const focusShare = useRef<number | null>(null);
+
+  useEffect(() => {
+    onRejectedChange(offerId, rejected);
+    return () => onRejectedChange(offerId, false);
+  }, [onRejectedChange, offerId, rejected]);
 
   function change(value: string) {
     setTyped(value);
-    if (value.trim() !== "") {
+    if (value.trim() !== "" && problemOf(value) === null) {
       onChange(Number(value));
+    }
+  }
+
+  function restore() {
+    if (rejected && focusShare.current !== null) {
+      onChange(focusShare.current);
+    }
+    setTyped(null);
+  }
+
+  /**
+   * NOTE: a blur with no `relatedTarget` is a click on a disabled button or on blank page; the
+   * rejected text stays so that click cannot submit the value it just reverted.
+   */
+  function blur(event: FocusEvent<HTMLInputElement>) {
+    setFocused(false);
+    if (!rejected || event.relatedTarget !== null) {
+      restore();
     }
   }
 
@@ -62,7 +111,14 @@ function ShareInput({
         aria-describedby={problem ? hintId : undefined}
         value={typed ?? String(share)}
         onChange={(event) => change(event.target.value)}
-        onBlur={() => setTyped(null)}
+        onFocus={() => {
+          focusShare.current = share;
+          setFocused(true);
+        }}
+        onBlur={blur}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") restore();
+        }}
       />
       {problem && (
         <p id={hintId} className="text-sm text-destructive">
@@ -92,9 +148,11 @@ function OfferRow({
       <TableCell>
         {pinned ? (
           <ShareInput
+            offerId={offerId}
             share={share}
             name={name}
             onChange={(value) => controls.onShareChange(offerId, value)}
+            onRejectedChange={controls.onRejectedChange}
             pinProblem={(value) =>
               controls.pinProblem?.(offerId, value) ?? null
             }

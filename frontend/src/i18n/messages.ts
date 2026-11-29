@@ -98,6 +98,8 @@ const russian = {
   "This stream has no offers.": "В этом потоке нет офферов.",
   "Save is disabled until this is fixed.":
     "Исправьте ошибки, чтобы сохранить изменения.",
+  "Create is disabled until this is fixed.":
+    "Исправьте ошибки, чтобы создать кампанию.",
   "Saving…": "Сохранение…",
   Save: "Сохранить",
   Discard: "Отменить изменения",

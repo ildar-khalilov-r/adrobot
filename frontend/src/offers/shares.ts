@@ -4,6 +4,13 @@ import { english, type Translate } from "@/i18n/messages";
 
 export const TOTAL_SHARE = 100;
 
+/** Why a typed pinned share is refused when it is not a whole number in range. */
+export function pinRangeMessage(t: Translate): string {
+  return t("A pinned share must be a whole number from 0 to {max}", {
+    max: TOTAL_SHARE,
+  });
+}
+
 export interface ShareRow {
   offerId: number;
   share: number;

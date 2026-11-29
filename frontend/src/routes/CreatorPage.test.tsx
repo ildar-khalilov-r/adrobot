@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -434,6 +440,91 @@ describe("CreatorPage submit", () => {
         { offer_id: 12, share: 30, pinned: false },
       ],
     });
+  });
+
+  it("disables Create while a pinned share is emptied and re-enables it on blur", async () => {
+    const user = userEvent.setup();
+    stubApi();
+    renderPage();
+    await fillValidForm(user);
+    const offers = within(screen.getByRole("group", { name: "Offer stream" }));
+    const create = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Create campaign",
+    });
+    await user.click(offers.getByRole("checkbox", { name: "Pin Offer A" }));
+    const share = offers.getByLabelText<HTMLInputElement>("Share of Offer A");
+    expect(create.disabled).toBe(false);
+
+    await user.clear(share);
+    expect(screen.getByText(/whole number from 0 to 100/)).toBeTruthy();
+    expect(
+      screen.getByText("Create is disabled until this is fixed."),
+    ).toBeTruthy();
+    expect(create.disabled).toBe(true);
+
+    await user.tab();
+    expect(share.value).toBe("100");
+    expect(
+      screen.queryByText("Create is disabled until this is fixed."),
+    ).toBeNull();
+    expect(create.disabled).toBe(false);
+  });
+
+  it("folds the disabled note into one alert when a rejected share meets a stream error", async () => {
+    const user = userEvent.setup();
+    stubApi();
+    renderPage();
+    await fillValidForm(user);
+    await choose(user, "Offer", "Offer B · active");
+    const offers = within(screen.getByRole("group", { name: "Offer stream" }));
+    await user.click(offers.getByRole("checkbox", { name: "Pin Offer A" }));
+    await user.click(offers.getByRole("checkbox", { name: "Pin Offer B" }));
+    const share = offers.getByLabelText<HTMLInputElement>("Share of Offer A");
+    await user.clear(share);
+    await user.type(share, "70");
+    await user.clear(share);
+
+    const alert = screen.getByRole("alert");
+    expect(within(alert).getByText(/Total 120%.*must be 100%/)).toBeTruthy();
+    expect(
+      within(alert).getByText("Create is disabled until this is fixed."),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/Total 120%.*must be 100%/)).toHaveLength(1);
+  });
+
+  it("restores the share it had on focus, not the last valid keystroke, when an emptied one is blurred", async () => {
+    const user = userEvent.setup();
+    stubApi();
+    renderPage();
+    await fillValidForm(user);
+    const offers = within(screen.getByRole("group", { name: "Offer stream" }));
+    await user.click(offers.getByRole("checkbox", { name: "Pin Offer A" }));
+    const share = offers.getByLabelText<HTMLInputElement>("Share of Offer A");
+
+    await user.clear(share);
+    await user.paste("40");
+    await user.clear(share);
+    await user.tab();
+    expect(share.value).toBe("100");
+  });
+
+  it("re-enables Create when the offer with a rejected share is removed", async () => {
+    const user = userEvent.setup();
+    stubApi();
+    renderPage();
+    await fillValidForm(user);
+    const offers = within(screen.getByRole("group", { name: "Offer stream" }));
+    await user.click(offers.getByRole("checkbox", { name: "Pin Offer A" }));
+    await user.clear(offers.getByLabelText("Share of Offer A"));
+    const create = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Create campaign",
+    });
+    expect(create.disabled).toBe(true);
+
+    // NOTE: fireEvent skips the blur a real click causes, so only the unmount can clear the entry.
+    fireEvent.click(offers.getByRole("button", { name: "Remove Offer A" }));
+    expect(offers.queryByLabelText("Share of Offer A")).toBeNull();
+    expect(create.disabled).toBe(false);
   });
 
   it("shows server field errors inline for a 422", async () => {

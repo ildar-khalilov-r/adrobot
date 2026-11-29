@@ -1,13 +1,22 @@
 import {
   focusManager,
+  onlineManager,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createQueryClient } from "@/api/queryClient";
 import type {
   CampaignDetail,
   OfferOption,
@@ -84,6 +93,14 @@ const OFFERS: OfferOption[] = [1, 2, 3].map((id) => ({
 
 const TWO_OFFERS = detail([stream(10, [offerView(1, 50), offerView(2, 50)])]);
 
+const PINNED_PAIR = detail([
+  stream(10, [
+    offerView(1, 50, true),
+    offerView(2, 30, true),
+    offerView(3, 20),
+  ]),
+]);
+
 type Handler = () => Response | Promise<Response>;
 
 function stubApi(handlers: Record<string, Handler>) {
@@ -104,10 +121,11 @@ const OFFER_LIST = "GET /api/offers";
 const TRAFFIC_SOURCES = "GET /api/traffic-sources";
 const SAVE = "PUT /api/streams/10/offers";
 
-function renderEditor(url = "/campaigns/5/edit", language: "en" | "ru" = "en") {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+function renderEditor(
+  url = "/campaigns/5/edit",
+  language: "en" | "ru" = "en",
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   const router = createMemoryRouter(
     [
       { path: EDITOR_ROUTE, element: <EditorPage /> },
@@ -140,6 +158,7 @@ function loaded(campaign: CampaignDetail = TWO_OFFERS) {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  onlineManager.setOnline(true);
 });
 
 describe("parseCampaignId", () => {
@@ -181,6 +200,23 @@ describe("EditorPage states", () => {
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText("No such campaign")).toBeTruthy();
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("shows the error with Retry, not Loading, when the browser is offline and fetch rejects", async () => {
+    onlineManager.setOnline(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    const client = createQueryClient();
+    client.setDefaultOptions({
+      ...client.getDefaultOptions(),
+      queries: { ...client.getDefaultOptions().queries, retry: false },
+    });
+    renderEditor("/campaigns/5/edit", "en", client);
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
   });
 
   it("shows the campaign details and empty state for a campaign without streams", async () => {
@@ -410,6 +446,203 @@ describe("EditorPage editing", () => {
       screen.getByLabelText<HTMLInputElement>("Share of Offer 2").value,
     ).toBe("40");
     expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
+  it("disables Save while a typed pinned share is rejected and re-enables it on blur", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 2");
+    await user.clear(input);
+    await user.paste("40");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(button("Save").disabled).toBe(false);
+
+    await user.clear(input);
+    await user.paste("60");
+    expect(input.value).toBe("60");
+    expect(screen.getByText(/would total 110/)).toBeTruthy();
+    expect(
+      screen.getByText("Save is disabled until this is fixed."),
+    ).toBeTruthy();
+    expect(button("Save").disabled).toBe(true);
+
+    await user.tab();
+    expect(input.value).toBe("30");
+    expect(
+      screen.queryByText("Save is disabled until this is fixed."),
+    ).toBeNull();
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
+  it("restores the share it had on focus, not the last valid keystroke, when a rejected one is blurred", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 2");
+    const saveBefore = button("Save").disabled;
+
+    await user.click(input);
+    await user.keyboard("{Control>}a{/Control}60");
+    expect(input.value).toBe("60");
+    expect(screen.getByText(/would total 110/)).toBeTruthy();
+
+    await user.tab();
+    expect(input.value).toBe("30");
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    expect(button("Save").disabled).toBe(saveBefore);
+  });
+
+  it("restores the focus-time share on Escape while rejected", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 2");
+
+    await user.click(input);
+    await user.keyboard("{Control>}a{/Control}60");
+    expect(button("Save").disabled).toBe(true);
+
+    await user.keyboard("{Escape}");
+    expect(input.value).toBe("30");
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
+  it("keeps a rejected share rejected when focus leaves to nothing, such as a click on the disabled Save", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 1");
+
+    await user.click(screen.getByLabelText("Share of Offer 2"));
+    await user.keyboard("{Control>}a{/Control}20");
+    await user.click(input);
+    await user.keyboard("{Control>}a{/Control}300");
+    expect(button("Save").disabled).toBe(true);
+
+    fireEvent.blur(input, { relatedTarget: null });
+    expect(input.value).toBe("300");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(button("Save").disabled).toBe(true);
+    expect(
+      screen.getByText("Save is disabled until this is fixed."),
+    ).toBeTruthy();
+  });
+
+  it("keeps the last valid total and adds no issue while a typed share is rejected", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input = await screen.findByLabelText("Share of Offer 2");
+
+    await user.click(input);
+    await user.keyboard("{Control>}a{/Control}20");
+    expect(screen.getByText("Total: 100%")).toBeTruthy();
+
+    await user.keyboard("{Control>}a{/Control}300");
+    expect(screen.getByText("Total: 100%")).toBeTruthy();
+    const alert = screen.getByRole("alert");
+    expect(within(alert).queryAllByRole("listitem")).toEqual([]);
+    expect(alert.textContent).toBe("Save is disabled until this is fixed.");
+  });
+
+  it("clears a rejected share left in the field when Discard resets the draft", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 2");
+
+    await user.click(screen.getByLabelText("Share of Offer 1"));
+    await user.keyboard("{Control>}a{/Control}40");
+    await user.click(input);
+    await user.keyboard("{Control>}a{/Control}300");
+    fireEvent.blur(input, { relatedTarget: null });
+    expect(input.value).toBe("300");
+    expect(button("Save").disabled).toBe(true);
+
+    fireEvent.click(button("Discard"));
+    expect(
+      screen.getByLabelText<HTMLInputElement>("Share of Offer 2").value,
+    ).toBe("30");
+    expect(
+      screen.queryByText("Save is disabled until this is fixed."),
+    ).toBeNull();
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
+  it("keeps a valid edit after blur", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 2");
+
+    await user.click(input);
+    await user.keyboard("{Control>}a{/Control}20");
+    await user.tab();
+    expect(input.value).toBe("20");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("re-enables Save once a valid value replaces the rejected text", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 2");
+    await user.clear(input);
+    await user.paste("40");
+    await user.clear(input);
+    await user.paste("60");
+    expect(button("Save").disabled).toBe(true);
+
+    await user.clear(input);
+    await user.paste("35");
+    expect(input.value).toBe("35");
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("treats an emptied pinned share as rejected until blur", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input =
+      await screen.findByLabelText<HTMLInputElement>("Share of Offer 2");
+    await user.clear(input);
+    await user.paste("40");
+    await user.clear(input);
+    expect(screen.getByText(/whole number from 0 to 100/)).toBeTruthy();
+    expect(button("Save").disabled).toBe(true);
+
+    await user.tab();
+    expect(input.value).toBe("30");
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
+  it("re-enables Save when the offer with a rejected share is removed", async () => {
+    const user = userEvent.setup();
+    stubApi(loaded(PINNED_PAIR));
+    renderEditor();
+    const input = await screen.findByLabelText("Share of Offer 2");
+    await user.clear(input);
+    await user.paste("40");
+    await user.clear(input);
+    await user.paste("60");
+    expect(button("Save").disabled).toBe(true);
+
+    // NOTE: fireEvent skips the blur a real click causes, so only the unmount can clear the entry.
+    fireEvent.click(button("Remove Offer 2"));
+    expect(screen.queryByLabelText("Share of Offer 2")).toBeNull();
+    expect(
+      screen.queryByText("Save is disabled until this is fixed."),
+    ).toBeNull();
+    expect(button("Save").disabled).toBe(false);
   });
 
   it("shows why a pin is blocked as text tied to the checkbox", async () => {

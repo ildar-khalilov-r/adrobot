@@ -11,6 +11,7 @@ import {
 import { useCreatorLookups } from "@/api/lookups";
 import { LookupCombobox } from "@/components/LookupCombobox";
 import { ErrorMessage, ErrorText, Loading } from "@/components/StateViews";
+import { useFlaggedIds } from "@/components/useFlaggedIds";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -108,6 +109,7 @@ export function CreatorPage() {
   const [form, setForm] = useState(EMPTY_CAMPAIGN);
   const [draft, setDraft] = useState(initialDraft);
   const [submitted, setSubmitted] = useState(false);
+  const { any: hasRejected, onFlagChange: onRejectedChange } = useFlaggedIds();
   const failureId = useId();
   const create = useCreateCampaign();
   const creating = useCreateCampaignPending();
@@ -121,12 +123,20 @@ export function CreatorPage() {
     ...serverErrors.campaign,
     ...(submitted ? campaignValidation : {}),
   };
+  const immediateIssues = Object.values(streamValidation.immediate);
   const streamErrors: StreamErrors = {
     ...(submitted ? streamValidation.required : {}),
     ...streamValidation.immediate,
     ...serverErrors.streams,
   };
-  const mustCorrectStream = Object.keys(streamValidation.immediate).length > 0;
+  if (
+    hasRejected &&
+    streamErrors.offers !== undefined &&
+    immediateIssues.includes(streamErrors.offers)
+  ) {
+    delete streamErrors.offers;
+  }
+  const mustCorrectStream = immediateIssues.length > 0;
   const failure = create.error;
 
   function clearResponse() {
@@ -147,7 +157,7 @@ export function CreatorPage() {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (creating || ready === undefined) {
+    if (creating || ready === undefined || hasRejected) {
       return;
     }
     setSubmitted(true);
@@ -244,6 +254,7 @@ export function CreatorPage() {
                 }
                 failureId={failureId}
                 onChange={editDraft}
+                onRejectedChange={onRejectedChange}
               />
               <FieldError id="streams-error" message={fieldErrors.streams} />
             </fieldset>
@@ -258,10 +269,29 @@ export function CreatorPage() {
                 </AlertDescription>
               </Alert>
             )}
+            {hasRejected && (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {immediateIssues.length > 0 && (
+                    <ul className="list-disc pl-5">
+                      {immediateIssues.map((message) => (
+                        <li key={message}>{message}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <p>{t("Create is disabled until this is fixed.")}</p>
+                </AlertDescription>
+              </Alert>
+            )}
             <Button
               type="submit"
               className="justify-self-start"
-              disabled={creating || ready === undefined || mustCorrectStream}
+              disabled={
+                creating ||
+                ready === undefined ||
+                mustCorrectStream ||
+                hasRejected
+              }
             >
               {creating ? t("Creating…") : t("Create campaign")}
             </Button>
