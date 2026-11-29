@@ -16,3 +16,5 @@ build/
 /plans/
 /CLAUDE.md
 /AGENTS.md
+/.codex/
+/.agents/
