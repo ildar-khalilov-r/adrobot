@@ -1,5 +1,7 @@
 import { useId } from "react";
 
+import { useLanguage } from "@/i18n/language";
+
 import { type OfferOption } from "@/api/client";
 import { EmptyState } from "@/components/StateViews";
 import { Button } from "@/components/ui/button";
@@ -8,6 +10,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { translator, type Language } from "@/i18n/messages";
+import type { OfferDisplay } from "@/offers/offerDisplay";
 
 import {
   bringBackProblem,
@@ -17,24 +21,25 @@ import {
 } from "./draft";
 
 type Dispatch = (action: DraftAction) => void;
-type NameOf = (offerId: number) => string;
 
 const KEITARO_REMOVAL_HELP =
   "Removed directly in Keitaro. Keitaro keeps no history, so this is when Adrobot first noticed it missing, not when it was removed.";
 
 /**
- * An "i" icon showing KEITARO_REMOVAL_HELP on hover or focus.
+ * An "i" icon explaining the time shown for a Keitaro removal.
  *
  * IMPORTANT: the tooltip exists only while open, so the same text is also rendered screen-reader-only
  * under `helpId`, which Bring back references through `aria-describedby`.
  */
 function KeitaroRemovalInfo({ helpId }: { helpId: string }) {
+  const { t } = useLanguage();
+  const help = t(KEITARO_REMOVAL_HELP);
   return (
     <>
       <Tooltip>
         <TooltipTrigger
           type="button"
-          aria-label="About this time"
+          aria-label={t("About this time")}
           className="inline-flex rounded-full outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <svg
@@ -51,42 +56,51 @@ function KeitaroRemovalInfo({ helpId }: { helpId: string }) {
             <path d="M12 16v-4M12 8h.01" />
           </svg>
         </TooltipTrigger>
-        <TooltipContent>{KEITARO_REMOVAL_HELP}</TooltipContent>
+        <TooltipContent>{help}</TooltipContent>
       </Tooltip>
       <span id={helpId} className="sr-only">
-        {KEITARO_REMOVAL_HELP}
+        {help}
       </span>
     </>
   );
 }
 
-export function removalNote(entry: DraftRemoved): string {
+export function removalNote(
+  entry: DraftRemoved,
+  language: Language = "en",
+): string {
+  const t = translator(language);
   const pinned =
-    entry.pinnedShare === null ? "" : ` · was pinned at ${entry.pinnedShare}%`;
+    entry.pinnedShare === null
+      ? ""
+      : t(" · was pinned at {share}%", { share: entry.pinnedShare });
   if (entry.removedAt === null) {
-    return `Removed in this draft${pinned}`;
+    return t("Removed in this draft") + pinned;
   }
-  const when = new Date(entry.removedAt).toLocaleString();
-  return entry.origin === "keitaro"
-    ? `Removed in Keitaro · noticed ${when}${pinned}`
-    : `Removed ${when}${pinned}`;
+  const when = new Date(entry.removedAt).toLocaleString(language);
+  const note =
+    entry.origin === "keitaro"
+      ? t("Removed in Keitaro · noticed {when}", { when })
+      : t("Removed {when}", { when });
+  return note + pinned;
 }
 
 function RemovedItem({
   entry,
   offers,
-  nameOf,
+  displayOffer,
   dispatch,
 }: {
   entry: DraftRemoved;
   offers: OfferOption[] | undefined;
-  nameOf: NameOf;
+  displayOffer: OfferDisplay;
   dispatch: Dispatch;
 }) {
-  const name = nameOf(entry.offerId);
+  const { language, t } = useLanguage();
+  const { name, label } = displayOffer(entry.offerId);
   const helpId = useId();
   const problemId = useId();
-  const problem = bringBackProblem(offers, entry.offerId);
+  const problem = bringBackProblem(offers, entry.offerId, t);
   const fromKeitaro = entry.origin === "keitaro";
   const describedBy =
     [fromKeitaro ? helpId : null, problem === null ? null : problemId]
@@ -95,9 +109,9 @@ function RemovedItem({
   return (
     <li className="flex items-start justify-between gap-2 text-sm">
       <span className="grid gap-0.5">
-        <span>{name}</span>
+        <span>{label}</span>
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          {removalNote(entry)}
+          {removalNote(entry, language)}
           {fromKeitaro && <KeitaroRemovalInfo helpId={helpId} />}
         </span>
         {problem !== null && (
@@ -110,24 +124,24 @@ function RemovedItem({
         <Button
           variant="outline"
           size="sm"
-          aria-label={`Bring back ${name}`}
+          aria-label={t("Bring back {name}", { name })}
           aria-describedby={describedBy}
           disabled={problem !== null}
           onClick={() =>
             dispatch({ type: "bringBack", offerId: entry.offerId })
           }
         >
-          Bring back
+          {t("Bring back")}
         </Button>
         <Button
           variant="outline"
           size="sm"
-          aria-label={`Remove ${name} completely`}
+          aria-label={t("Remove {name} completely", { name })}
           onClick={() =>
             dispatch({ type: "removeCompletely", offerId: entry.offerId })
           }
         >
-          Remove completely
+          {t("Remove completely")}
         </Button>
       </span>
     </li>
@@ -137,19 +151,20 @@ function RemovedItem({
 export function RemovedSection({
   draft,
   offers,
-  nameOf,
+  displayOffer,
   dispatch,
 }: {
   draft: Draft;
   offers: OfferOption[] | undefined;
-  nameOf: NameOf;
+  displayOffer: OfferDisplay;
   dispatch: Dispatch;
 }) {
+  const { t } = useLanguage();
   return (
-    <section className="space-y-2" aria-label="Removed offers">
-      <h3 className="text-sm font-medium">Removed</h3>
+    <section className="space-y-2" aria-label={t("Removed offers")}>
+      <h3 className="text-sm font-medium">{t("Removed")}</h3>
       {draft.removed.length === 0 ? (
-        <EmptyState message="No removed offers." />
+        <EmptyState message={t("No removed offers.")} />
       ) : (
         <ul className="space-y-2">
           {draft.removed.map((entry) => (
@@ -157,7 +172,7 @@ export function RemovedSection({
               key={entry.offerId}
               entry={entry}
               offers={offers}
-              nameOf={nameOf}
+              displayOffer={displayOffer}
               dispatch={dispatch}
             />
           ))}

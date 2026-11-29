@@ -5,16 +5,18 @@ import type {
   StreamView,
 } from "@/api/client";
 
-import { TOTAL_SHARE, splitShares } from "./shares";
+import { english, type Translate } from "@/i18n/messages";
+
+import {
+  draftRows,
+  toDraftOffers,
+  type DraftOffer,
+  type DraftRow,
+} from "@/offers/draftOffers";
+import { TOTAL_SHARE } from "@/offers/shares";
 
 /** What the last save left behind: the stream the draft is compared with. */
 export type SavedStream = Pick<StreamView, "offers" | "removed">;
-
-/** An offer of the draft; `pin` is its pinned value, or null while it takes part in the even split. */
-export interface DraftOffer {
-  offerId: number;
-  pin: number | null;
-}
 
 /**
  * A removed offer; `removedAt` is null while the removal is only in this draft.
@@ -38,11 +40,12 @@ export interface DraftRemoved {
 export function bringBackProblem(
   offers: OfferOption[] | undefined,
   offerId: number,
+  t: Translate = english,
 ): string | null {
   if (offers === undefined || offers.some((offer) => offer.id === offerId)) {
     return null;
   }
-  return "Offer no longer exists in Keitaro";
+  return t("Offer no longer exists in Keitaro");
 }
 
 /**
@@ -56,12 +59,6 @@ export interface Draft {
   saved: SavedStream;
   offers: DraftOffer[];
   removed: DraftRemoved[];
-}
-
-export interface DraftRow {
-  offerId: number;
-  share: number;
-  pinned: boolean;
 }
 
 export type DraftAction =
@@ -88,10 +85,7 @@ function sortRemoved(entries: DraftRemoved[]): DraftRemoved[] {
 export function createDraft(saved: SavedStream): Draft {
   return {
     saved,
-    offers: saved.offers.map((offer) => ({
-      offerId: offer.offer_id,
-      pin: offer.pinned ? offer.pinned_share : null,
-    })),
+    offers: saved.offers.map(toDraftOffer),
     removed: sortRemoved(
       saved.removed.map((entry) => ({
         offerId: entry.offer_id,
@@ -103,18 +97,11 @@ export function createDraft(saved: SavedStream): Draft {
   };
 }
 
-/** Each offer with the share the D3 rule gives it, in draft order. */
-export function draftRows(draft: Draft): DraftRow[] {
-  const shares = splitShares(draft.offers.map((offer) => offer.pin));
-  return draft.offers.map((offer, index) => ({
-    offerId: offer.offerId,
-    share: shares[index] ?? 0,
-    pinned: offer.pin !== null,
-  }));
-}
-
-export function draftTotal(rows: DraftRow[]): number {
-  return rows.reduce((sum, row) => sum + row.share, 0);
+function toDraftOffer(offer: SavedStream["offers"][number]): DraftOffer {
+  return {
+    offerId: offer.offer_id,
+    pin: offer.pinned ? offer.pinned_share : null,
+  };
 }
 
 /** Whether `entry` is new in the draft or its pin differs from the saved history entry. */
@@ -123,30 +110,66 @@ function removalChanged(draft: Draft, entry: DraftRemoved): boolean {
   return was === undefined || was.pinned_share !== entry.pinnedShare;
 }
 
+/** Whether local edits changed the draft's offers, pins, split or removal history. */
+export function sameOffers(a: SavedStream, b: SavedStream): boolean {
+  return (
+    a.offers.length === b.offers.length &&
+    a.offers.every((offer, index) => {
+      const other = b.offers[index];
+      return (
+        other !== undefined &&
+        offer.offer_id === other.offer_id &&
+        offer.share === other.share &&
+        offer.state === other.state &&
+        offer.pinned === other.pinned &&
+        offer.pinned_share === other.pinned_share
+      );
+    })
+  );
+}
+
+export function isDirty(draft: Draft): boolean {
+  return hasDraftChanges(draft, draftRows(draft));
+}
+
 /**
- * Whether Save has anything to send: the draft differs from the saved stream in offers, pins,
- * computed shares or removed offers, compared per offer id.
+ * Compares the edited and saved states using the draft's computed rows.
  *
- * NOTE: a stream whose Keitaro shares break the rule (changed directly in Keitaro) is dirty from the
- * start, because saving would rewrite it.
+ * IMPORTANT: both splits use the same rule so Keitaro's saved shares cannot make an untouched
+ * draft dirty.
  */
-export function isDirty(draft: Draft, rows = draftRows(draft)): boolean {
-  const saved = new Map(draft.saved.offers.map((o) => [o.offer_id, o]));
+function hasDraftChanges(draft: Draft, rows: DraftRow[]): boolean {
+  const savedRows = draftRows({ offers: draft.saved.offers.map(toDraftOffer) });
+  const saved = new Map(savedRows.map((row) => [row.offerId, row]));
   if (rows.length !== saved.size) {
     return true;
   }
-  const changedOffer = draft.offers.some((offer, index) => {
-    const was = saved.get(offer.offerId);
+  const changedOffer = rows.some((row) => {
+    const was = saved.get(row.offerId);
     return (
-      was === undefined ||
-      was.share !== rows[index]?.share ||
-      (was.pinned ? was.pinned_share : null) !== offer.pin
+      was === undefined || was.share !== row.share || was.pinned !== row.pinned
     );
   });
-  const sameRemoved =
-    draft.removed.length === draft.saved.removed.length &&
-    draft.removed.every((entry) => !removalChanged(draft, entry));
-  return changedOffer || !sameRemoved;
+  return (
+    changedOffer ||
+    draft.removed.length !== draft.saved.removed.length ||
+    draft.removed.some((entry) => removalChanged(draft, entry))
+  );
+}
+
+export function draftView(draft: Draft): { dirty: boolean; rows: DraftRow[] } {
+  const rows = draftRows(draft);
+  if (hasDraftChanges(draft, rows)) {
+    return { dirty: true, rows };
+  }
+  return {
+    dirty: false,
+    rows: draft.saved.offers.map((offer) => ({
+      offerId: offer.offer_id,
+      share: offer.share,
+      pinned: offer.pinned,
+    })),
+  };
 }
 
 /** Offers that were in the stream or its history and are now gone from both; their history is cleared. */
@@ -161,14 +184,9 @@ export function removedCompletely(draft: Draft): number[] {
   ].filter((id) => !kept.has(id));
 }
 
-/** The `PUT /api/streams/{id}/offers` body for this draft. */
 export function toSaveRequest(draft: Draft): SaveStreamRequest {
   return {
-    offers: draftRows(draft).map((row) => ({
-      offer_id: row.offerId,
-      share: row.share,
-      pinned: row.pinned,
-    })),
+    offers: toDraftOffers(draftRows(draft)),
     removed: draft.removed
       .filter((entry) => removalChanged(draft, entry))
       .map((entry) => ({
@@ -177,6 +195,22 @@ export function toSaveRequest(draft: Draft): SaveStreamRequest {
       })),
     removed_completely: removedCompletely(draft),
   };
+}
+
+type PinIssue = { kind: "range" } | { kind: "total"; otherPins: number };
+
+function findPinIssue(
+  draft: Draft,
+  offerId: number,
+  share: number,
+): PinIssue | null {
+  if (!Number.isInteger(share) || share < 0 || share > TOTAL_SHARE) {
+    return { kind: "range" };
+  }
+  const otherPins = draft.offers
+    .filter((offer) => offer.offerId !== offerId)
+    .reduce((sum, offer) => sum + (offer.pin ?? 0), 0);
+  return otherPins + share > TOTAL_SHARE ? { kind: "total", otherPins } : null;
 }
 
 /**
@@ -189,17 +223,25 @@ export function pinProblem(
   draft: Draft,
   offerId: number,
   share: number,
+  t: Translate = english,
 ): string | null {
-  if (!Number.isInteger(share) || share < 0 || share > TOTAL_SHARE) {
-    return `A pinned share must be a whole number from 0 to ${TOTAL_SHARE}`;
+  const issue = findPinIssue(draft, offerId, share);
+  if (issue === null) {
+    return null;
   }
-  const others = draft.offers
-    .filter((offer) => offer.offerId !== offerId)
-    .reduce((sum, offer) => sum + (offer.pin ?? 0), 0);
-  if (others + share > TOTAL_SHARE) {
-    return `Pinned shares would total ${others + share}% — at most ${TOTAL_SHARE}% (${TOTAL_SHARE - others}% left)`;
+  if (issue.kind === "range") {
+    return t("A pinned share must be a whole number from 0 to {max}", {
+      max: TOTAL_SHARE,
+    });
   }
-  return null;
+  return t(
+    "Pinned shares would total {total}% — at most {max}% ({left}% left)",
+    {
+      total: issue.otherPins + share,
+      max: TOTAL_SHARE,
+      left: TOTAL_SHARE - issue.otherPins,
+    },
+  );
 }
 
 function mapOffer(
@@ -292,11 +334,13 @@ export function draftReducer(draft: Draft, action: DraftAction): Draft {
     case "remove":
       return leave(draft, action.offerId);
     case "pin": {
-      const row = draftRows(draft).find((r) => r.offerId === action.offerId);
+      const row = draftView(draft).rows.find(
+        (r) => r.offerId === action.offerId,
+      );
       if (row === undefined || row.pinned) {
         return draft;
       }
-      return pinProblem(draft, row.offerId, row.share) === null
+      return findPinIssue(draft, row.offerId, row.share) === null
         ? mapOffer(draft, row.offerId, (offer) => ({
             ...offer,
             pin: row.share,
@@ -314,7 +358,7 @@ export function draftReducer(draft: Draft, action: DraftAction): Draft {
       if (
         target === undefined ||
         target.pin === null ||
-        pinProblem(draft, action.offerId, action.share) !== null
+        findPinIssue(draft, action.offerId, action.share) !== null
       ) {
         return draft;
       }

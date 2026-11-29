@@ -28,7 +28,7 @@ describe("pagerSummary", () => {
 describe("Pager", () => {
   const props = {
     shown: { offset: 20, count: 20 },
-    noun: "campaigns",
+    noun: "campaigns" as const,
     offset: 20,
     isFetching: false,
     canNext: true,

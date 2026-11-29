@@ -1,13 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect } from "react";
 
-import {
-  useOffers,
-  useSaveStream,
-  type OfferOption,
-  type StreamView,
-} from "@/api/client";
-import { LookupCombobox } from "@/components/LookupCombobox";
-import { offerLabel } from "@/components/offerLabel";
+import { useLanguage } from "@/i18n/language";
+
+import { useOffers, useSaveStream, type StreamView } from "@/api/client";
+import { OfferPicker } from "@/components/OfferPicker";
 import {
   EmptyState,
   ErrorMessage,
@@ -23,163 +19,21 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { draftTotal } from "@/offers/draftOffers";
+import { offerDisplay } from "@/offers/offerDisplay";
+import { OffersTable } from "@/offers/OffersTable";
+import { validateShares } from "@/offers/shares";
 
-import { validateShares } from "./shares";
 import {
-  draftRows,
-  draftTotal,
-  isDirty,
+  draftView,
   pinProblem,
+  sameOffers,
   toSaveRequest,
-  type Draft,
   type DraftAction,
-  type DraftRow,
 } from "./draft";
 import { RemovedSection } from "./RemovedSection";
+import { streamFilters } from "./streamFilters";
 import { useStreamDraft } from "./useStreamDraft";
-
-type Dispatch = (action: DraftAction) => void;
-type NameOf = (offerId: number) => string;
-
-function ShareInput({
-  draft,
-  row,
-  name,
-  dispatch,
-}: {
-  draft: Draft;
-  row: DraftRow;
-  name: string;
-  dispatch: Dispatch;
-}) {
-  const [typed, setTyped] = useState<string | null>(null);
-  const problem =
-    typed === null || typed.trim() === ""
-      ? null
-      : pinProblem(draft, row.offerId, Number(typed));
-
-  function change(value: string) {
-    setTyped(value);
-    if (value.trim() !== "") {
-      dispatch({ type: "setPin", offerId: row.offerId, share: Number(value) });
-    }
-  }
-
-  return (
-    <div className="grid gap-1">
-      <Input
-        type="number"
-        inputMode="numeric"
-        min={0}
-        max={100}
-        className="w-24"
-        aria-label={`Share of ${name}`}
-        aria-invalid={problem !== null}
-        value={typed ?? String(row.share)}
-        onChange={(event) => change(event.target.value)}
-        onBlur={() => setTyped(null)}
-      />
-      {problem && <p className="text-sm text-destructive">{problem}</p>}
-    </div>
-  );
-}
-
-function OfferRow({
-  draft,
-  row,
-  nameOf,
-  dispatch,
-}: {
-  draft: Draft;
-  row: DraftRow;
-  nameOf: NameOf;
-  dispatch: Dispatch;
-}) {
-  const name = nameOf(row.offerId);
-  const pinBlocked = row.pinned
-    ? null
-    : pinProblem(draft, row.offerId, row.share);
-  const hintId = useId();
-  return (
-    <TableRow>
-      <TableCell>{name}</TableCell>
-      <TableCell>
-        {row.pinned ? (
-          <ShareInput draft={draft} row={row} name={name} dispatch={dispatch} />
-        ) : (
-          <span aria-label={`Share of ${name}`}>{row.share}%</span>
-        )}
-      </TableCell>
-      <TableCell>
-        <Label className="flex items-center gap-2 font-normal">
-          <input
-            type="checkbox"
-            checked={row.pinned}
-            disabled={pinBlocked !== null}
-            aria-label={`Pin ${name}`}
-            aria-describedby={pinBlocked === null ? undefined : hintId}
-            onChange={(event) =>
-              dispatch({
-                type: event.target.checked ? "pin" : "unpin",
-                offerId: row.offerId,
-              })
-            }
-          />
-          Pinned
-        </Label>
-        {pinBlocked !== null && (
-          <p id={hintId} className="text-sm text-muted-foreground">
-            {pinBlocked}
-          </p>
-        )}
-      </TableCell>
-      <TableCell>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => dispatch({ type: "remove", offerId: row.offerId })}
-          aria-label={`Remove ${name}`}
-        >
-          Remove
-        </Button>
-      </TableCell>
-    </TableRow>
-  );
-}
-
-function AddOffer({
-  draft,
-  offers,
-  dispatch,
-}: {
-  draft: Draft;
-  offers: OfferOption[];
-  dispatch: Dispatch;
-}) {
-  const inStream = new Set(draft.offers.map((offer) => offer.offerId));
-  const available = offers.filter((offer) => !inStream.has(offer.id));
-  return (
-    <LookupCombobox
-      aria-label="Add an offer"
-      options={available}
-      value={null}
-      onSelect={(offerId) => dispatch({ type: "add", offerId })}
-      optionLabel={offerLabel}
-      placeholder="Add an offer…"
-      emptyMessage="No offers left to add"
-    />
-  );
-}
 
 /**
  * One `landings` stream as an editable draft; mount it with `key={stream.id}`.
@@ -195,25 +49,22 @@ export function StreamEditor({
   stream: StreamView;
   onDirtyChange: (streamId: number, dirty: boolean) => void;
 }) {
+  const { t } = useLanguage();
   const { draft, dispatch } = useStreamDraft(stream);
   const offers = useOffers();
   const save = useSaveStream(campaignId, stream.id);
-  const rows = draftRows(draft);
-  const dirty = isDirty(draft, rows);
-  const issues = validateShares(rows);
+  const { dirty, rows } = draftView(draft);
+  const issues = dirty ? validateShares(rows, t) : [];
 
   useEffect(() => {
     onDirtyChange(stream.id, dirty);
     return () => onDirtyChange(stream.id, false);
   }, [onDirtyChange, stream.id, dirty]);
 
-  const names = new Map(offers.data?.map((offer) => [offer.id, offer.name]));
-  const nameOf: NameOf = (offerId) => names.get(offerId) ?? `Offer #${offerId}`;
+  const displayOffer = offerDisplay(offers.data, { showIds: true, t });
 
   function act(action: DraftAction) {
-    if (save.isError) {
-      save.reset();
-    }
+    save.reset();
     dispatch(action);
   }
 
@@ -224,13 +75,25 @@ export function StreamEditor({
   }
 
   return (
-    <Card aria-label={`Stream ${stream.name}`}>
+    <Card role="region" aria-label={t("Stream {name}", { name: stream.name })}>
       <CardHeader>
         <div className="flex items-center justify-between gap-2">
           <CardTitle>{stream.name}</CardTitle>
-          {dirty && <Badge variant="warning">Unsaved changes</Badge>}
+          <div>
+            {dirty && <Badge variant="warning">{t("Unsaved changes")}</Badge>}
+            <div role="status">
+              {!dirty && save.data && sameOffers(save.data, stream) && (
+                <Badge variant="success">{t("Saved")}</Badge>
+              )}
+            </div>
+          </div>
         </div>
-        <CardDescription>Stream {stream.id}</CardDescription>
+        <CardDescription>
+          {t("Stream {name}", { name: stream.id })}
+        </CardDescription>
+        <CardDescription className="wrap-break-word">
+          {streamFilters(stream, t)}
+        </CardDescription>
       </CardHeader>
       <CardContent>
         <fieldset
@@ -238,31 +101,27 @@ export function StreamEditor({
           className="m-0 min-w-0 space-y-4 border-0 p-0"
         >
           {rows.length === 0 ? (
-            <EmptyState message="This stream has no offers." />
+            <EmptyState message={t("This stream has no offers.")} />
           ) : (
-            <Table aria-label={`Offers of ${stream.name}`}>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Offer</TableHead>
-                  <TableHead>Share (%)</TableHead>
-                  <TableHead>Pin</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((row) => (
-                  <OfferRow
-                    key={row.offerId}
-                    draft={draft}
-                    row={row}
-                    nameOf={nameOf}
-                    dispatch={act}
-                  />
-                ))}
-              </TableBody>
-            </Table>
+            <OffersTable
+              rows={rows}
+              label={t("Offers of {name}", { name: stream.name })}
+              displayOffer={displayOffer}
+              onPin={({ offerId }, pinned) =>
+                act({ type: pinned ? "pin" : "unpin", offerId })
+              }
+              onShareChange={(offerId, share) =>
+                act({ type: "setPin", offerId, share })
+              }
+              onRemove={(offerId) => act({ type: "remove", offerId })}
+              pinProblem={(offerId, share) =>
+                pinProblem(draft, offerId, share, t)
+              }
+            />
           )}
-          <p className="text-sm font-medium">Total: {draftTotal(rows)}%</p>
+          <p className="text-sm font-medium">
+            {t("Total: {total}%", { total: draftTotal(rows) })}
+          </p>
           {issues.length > 0 && (
             <Alert variant="destructive">
               <AlertDescription>
@@ -271,17 +130,23 @@ export function StreamEditor({
                     <li key={issue.kind}>{issue.message}</li>
                   ))}
                 </ul>
-                <p>Save is disabled until this is fixed.</p>
+                <p>{t("Save is disabled until this is fixed.")}</p>
               </AlertDescription>
             </Alert>
           )}
           <QueryBoundary query={offers}>
-            {(all) => <AddOffer draft={draft} offers={all} dispatch={act} />}
+            {(all) => (
+              <OfferPicker
+                offers={all}
+                selectedIds={draft.offers.map((offer) => offer.offerId)}
+                onSelect={(offerId) => act({ type: "add", offerId })}
+              />
+            )}
           </QueryBoundary>
           <RemovedSection
             draft={draft}
             offers={offers.data}
-            nameOf={nameOf}
+            displayOffer={displayOffer}
             dispatch={act}
           />
           {save.error && <ErrorMessage error={save.error} />}
@@ -290,14 +155,14 @@ export function StreamEditor({
               disabled={!dirty || issues.length > 0 || save.isPending}
               onClick={submit}
             >
-              {save.isPending ? "Saving…" : "Save"}
+              {save.isPending ? t("Saving…") : t("Save")}
             </Button>
             <Button
               variant="outline"
               disabled={!dirty || save.isPending}
               onClick={() => act({ type: "discard" })}
             >
-              Discard
+              {t("Discard")}
             </Button>
           </div>
         </fieldset>

@@ -1,5 +1,7 @@
 /** The share rule (`plans/plan.md` D3) and the draft check (D4, D9); the twin of `backend/src/adrobot/services/shares.py`. */
 
+import { english, type Translate } from "@/i18n/messages";
+
 export const TOTAL_SHARE = 100;
 
 export interface ShareRow {
@@ -47,7 +49,10 @@ export function splitShares(pins: readonly (number | null)[]): number[] {
  * NOTE: the backend checks the sum and duplicates (`validate_draft`) and its request schema checks
  * the 0-100 integer range; this twin checks all three so Save is blocked before a round trip.
  */
-export function validateShares(rows: readonly ShareRow[]): ShareIssue[] {
+export function validateShares(
+  rows: readonly ShareRow[],
+  t: Translate = english,
+): ShareIssue[] {
   const issues: ShareIssue[] = [];
   const outOfRange = rows
     .filter(
@@ -59,7 +64,9 @@ export function validateShares(rows: readonly ShareRow[]): ShareIssue[] {
     issues.push({
       kind: "range",
       offerIds: outOfRange,
-      message: `Each share must be a whole number from 0 to ${TOTAL_SHARE}`,
+      message: t("Each share must be a whole number from 0 to {max}", {
+        max: TOTAL_SHARE,
+      }),
     });
   }
   const seen = new Set<number>();
@@ -71,7 +78,7 @@ export function validateShares(rows: readonly ShareRow[]): ShareIssue[] {
     issues.push({
       kind: "duplicate",
       offerIds: [...duplicates],
-      message: "An offer can appear only once in a stream",
+      message: t("An offer can appear only once in a stream"),
     });
   }
   if (rows.length > 0) {
@@ -80,7 +87,10 @@ export function validateShares(rows: readonly ShareRow[]): ShareIssue[] {
       issues.push({
         kind: "total",
         total,
-        message: `Total ${total}% — must be ${TOTAL_SHARE}%`,
+        message: t("Total {total}% — must be {max}%", {
+          total,
+          max: TOTAL_SHARE,
+        }),
       });
     }
   }

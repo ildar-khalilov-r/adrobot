@@ -3,6 +3,9 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/api/client";
+import { LanguageContext } from "@/i18n/language";
+
 import { EmptyState, ErrorMessage, Loading, QueryBoundary } from "./StateViews";
 
 function queryOf(
@@ -20,6 +23,39 @@ describe("state components", () => {
   it("ErrorMessage shows the message as an alert", () => {
     render(<ErrorMessage error={new Error("boom")} />);
     expect(screen.getByRole("alert").textContent).toBe("boom");
+  });
+
+  it.each([
+    ["geo_stream", "Этап «Создание геопотока»:"],
+    ["offer_stream", "Этап «Создание потока офферов»:"],
+  ] as const)(
+    "ErrorMessage translates the %s step in Russian",
+    (step, label) => {
+      render(
+        <LanguageContext value="ru">
+          <ErrorMessage
+            error={new ApiError(502, "boom", { step, hasBody: true })}
+          />
+        </LanguageContext>,
+      );
+      expect(screen.getByRole("alert").textContent).toContain(label);
+    },
+  );
+
+  it("ErrorMessage shows the backend message alone in English", () => {
+    render(
+      <ErrorMessage
+        error={
+          new ApiError(502, "Creating the geo stream failed: boom", {
+            step: "geo_stream",
+            hasBody: true,
+          })
+        }
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Creating the geo stream failed: boom",
+    );
   });
 
   it("EmptyState shows its message", () => {

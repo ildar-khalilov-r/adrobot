@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { useLanguage } from "@/i18n/language";
+
 import type { Option } from "@/api/client";
 import { rankOptions } from "@/components/rankOptions";
 import {
@@ -25,6 +27,7 @@ interface LookupComboboxProps<T extends Option> {
   onSelect: (id: number) => void;
   id?: string;
   "aria-label"?: string;
+  "aria-describedby"?: string;
   optionLabel?: (option: T) => string;
   optionDisabled?: (option: T) => boolean;
   disabled?: boolean;
@@ -47,18 +50,21 @@ function OptionList<T extends Option>({
   optionDisabled,
   onPick,
 }: OptionListProps<T>) {
+  const { t } = useLanguage();
   const [query, setQuery] = useState("");
   const visible = rankOptions(options, query, optionLabel);
 
   return (
-    <Command shouldFilter={false}>
+    <Command shouldFilter={false} label={t("Search options")}>
       <CommandInput
         value={query}
         onValueChange={setQuery}
-        placeholder="Search by id or name…"
+        placeholder={t("Search by id or name…")}
       />
-      <CommandList>
-        <CommandEmpty>No match for “{query.trim()}”</CommandEmpty>
+      <CommandList label={t("Options")}>
+        <CommandEmpty>
+          {t("No match for “{query}”", { query: query.trim() })}
+        </CommandEmpty>
         <CommandGroup>
           {visible.map((option) => (
             <CommandItem
@@ -83,24 +89,27 @@ export function LookupCombobox<T extends Option>({
   onSelect,
   id,
   "aria-label": ariaLabel,
+  "aria-describedby": describedBy,
   optionLabel = (option) => option.name,
   optionDisabled = () => false,
   disabled = false,
-  placeholder = "Select…",
+  placeholder,
   emptyMessage,
 }: LookupComboboxProps<T>) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
 
+  const prompt = placeholder ?? t("Select…");
   const selected = options?.find((option) => option.id === value);
 
   function triggerLabel(): string {
     if (options === undefined) {
-      return placeholder;
+      return prompt;
     }
     if (options.length === 0) {
       return emptyMessage;
     }
-    return selected ? optionLabel(selected) : placeholder;
+    return selected ? optionLabel(selected) : prompt;
   }
 
   return (
@@ -109,6 +118,7 @@ export function LookupCombobox<T extends Option>({
         id={id}
         role="combobox"
         aria-label={ariaLabel}
+        aria-describedby={describedBy}
         aria-expanded={open}
         disabled={disabled || options === undefined || options.length === 0}
         className={cn(

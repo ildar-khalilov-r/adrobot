@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { useBlocker } from "react-router-dom";
 
+import { useLanguage } from "@/i18n/language";
+
 const MESSAGE = "You have unsaved changes. Leave without saving?";
 
 /**
@@ -10,17 +12,18 @@ const MESSAGE = "You have unsaved changes. Leave without saving?";
  * IMPORTANT: `useBlocker` needs a data router (`createBrowserRouter`), not `BrowserRouter`.
  */
 export function useLeaveGuard(dirty: boolean) {
+  const { t } = useLanguage();
   const blocker = useBlocker(dirty);
 
   useEffect(() => {
     if (blocker.state === "blocked") {
-      if (window.confirm(MESSAGE)) {
+      if (window.confirm(t(MESSAGE))) {
         blocker.proceed();
       } else {
         blocker.reset();
       }
     }
-  }, [blocker]);
+  }, [blocker, t]);
 
   useEffect(() => {
     if (!dirty) {

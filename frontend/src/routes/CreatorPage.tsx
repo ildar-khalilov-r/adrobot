@@ -1,15 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
+
+import { useLanguage } from "@/i18n/language";
 
 import {
   ApiError,
   useCreateCampaign,
-  type CreateCampaignRequest,
+  useCreateCampaignPending,
   type Option,
 } from "@/api/client";
 import { useCreatorLookups } from "@/api/lookups";
 import { LookupCombobox } from "@/components/LookupCombobox";
-import { offerLabel } from "@/components/offerLabel";
-import { ErrorMessage, Loading } from "@/components/StateViews";
+import { ErrorMessage, ErrorText, Loading } from "@/components/StateViews";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,103 +23,70 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TextLink } from "@/components/ui/text-link";
+import { CreatorStreams, FieldError } from "@/creator/CreatorStreams";
+import {
+  EMPTY_CAMPAIGN,
+  initialDraft,
+  toRequest,
+  validateCampaign,
+  validateStreams,
+  type CampaignErrors,
+  type CampaignField,
+  type CreatorDraft,
+  type StreamErrors,
+} from "@/creator/createDraft";
 import { createdCampaignsPath, editorPath } from "@/routes/paths";
 
-const GEO_PATTERN = /^[A-Z]{2}$/;
-
-type FieldName = keyof CreateCampaignRequest;
-
-interface FormState {
-  name: string;
-  geo: string;
-  offer_id: string;
-  domain_id: string;
-  group_id: string;
-  traffic_source_id: string;
-}
-
-const EMPTY_FORM: FormState = {
-  name: "",
-  geo: "",
-  offer_id: "",
-  domain_id: "",
-  group_id: "",
-  traffic_source_id: "",
-};
-
-const SELECT_FIELDS: FieldName[] = [
-  "offer_id",
-  "domain_id",
-  "group_id",
-  "traffic_source_id",
-];
-
-/** Mirrors the schema checks of `CreateCampaignRequest`; the server stays authoritative. */
-function validate(form: FormState): Partial<Record<FieldName, string>> {
-  const errors: Partial<Record<FieldName, string>> = {};
-  if (form.name.trim() === "") {
-    errors.name = "Enter a name";
-  }
-  if (!GEO_PATTERN.test(form.geo)) {
-    errors.geo = "Enter a two-letter country code, e.g. US";
-  }
-  for (const field of SELECT_FIELDS) {
-    if (form[field] === "") {
-      errors[field] = "Choose one";
-    }
-  }
-  return errors;
-}
-
-function toRequest(form: FormState): CreateCampaignRequest {
-  return {
-    name: form.name.trim(),
-    geo: form.geo,
-    offer_id: Number(form.offer_id),
-    domain_id: Number(form.domain_id),
-    group_id: Number(form.group_id),
-    traffic_source_id: Number(form.traffic_source_id),
-  };
-}
-
-function serverFieldErrors(error: unknown): Partial<Record<FieldName, string>> {
-  const errors: Partial<Record<FieldName, string>> = {};
+function serverFieldErrors(error: unknown) {
+  const campaign: CampaignErrors = {};
+  const streams: StreamErrors = {};
   if (error instanceof ApiError && error.status === 422) {
     for (const { loc, message } of error.fields) {
-      const field = loc[1];
-      if (loc[0] === "body" && typeof field === "string") {
-        errors[field as FieldName] = message; // IMPORTANT: loc[1] is a request field name; an unknown one is stored but never rendered.
+      const [root, field, detail] = loc;
+      if (root !== "body") {
+        continue;
+      }
+      if (field === "geo_stream" && (detail === "geo" || detail === "url")) {
+        streams[detail] ??= message;
+      } else if (field === "offer_stream" && detail === "offers") {
+        streams.offers ??= message;
+      } else if (field === "geo_stream" || field === "offer_stream") {
+        campaign.streams = message;
+      } else if (
+        field === "name" ||
+        field === "domain_id" ||
+        field === "group_id" ||
+        field === "traffic_source_id"
+      ) {
+        campaign[field] = message;
+      } else {
+        campaign.streams ??= message;
       }
     }
   }
-  return errors;
+  return { campaign, streams };
 }
 
-function FieldError({ message }: { message: string | undefined }) {
-  return message ? <p className="text-sm text-destructive">{message}</p> : null;
-}
-
-interface LookupFieldProps<T extends Option> {
+interface LookupFieldProps {
   label: string;
-  field: FieldName;
+  field: CampaignField;
   value: string;
   error: string | undefined;
-  options: T[] | undefined;
-  onChange: (field: FieldName, value: string) => void;
-  optionLabel?: (option: T) => string;
-  optionDisabled?: (option: T) => boolean;
+  options: Option[] | undefined;
+  emptyMessage: string;
+  onChange: (field: CampaignField, value: string) => void;
 }
 
-function LookupField<T extends Option>({
+function LookupField({
   label,
   field,
   value,
   error,
   options,
+  emptyMessage,
   onChange,
-  optionLabel,
-  optionDisabled,
-}: LookupFieldProps<T>) {
+}: LookupFieldProps) {
+  const errorId = `${field}-error`;
   return (
     <div className="grid gap-2">
       <Label htmlFor={field}>{label}</Label>
@@ -127,148 +95,175 @@ function LookupField<T extends Option>({
         options={options}
         value={Number(value) || null}
         onSelect={(id) => onChange(field, String(id))}
-        optionLabel={optionLabel}
-        optionDisabled={optionDisabled}
-        emptyMessage={`No ${label.toLowerCase()} options in Keitaro`}
+        aria-describedby={error ? errorId : undefined}
+        emptyMessage={emptyMessage}
       />
-      <FieldError message={error} />
+      <FieldError id={errorId} message={error} />
     </div>
   );
 }
 
 export function CreatorPage() {
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [clientErrors, setClientErrors] = useState<
-    Partial<Record<FieldName, string>>
-  >({});
+  const { t } = useLanguage();
+  const [form, setForm] = useState(EMPTY_CAMPAIGN);
+  const [draft, setDraft] = useState(initialDraft);
+  const [submitted, setSubmitted] = useState(false);
+  const failureId = useId();
   const create = useCreateCampaign();
+  const creating = useCreateCampaignPending();
   const lookups = useCreatorLookups();
   const ready = lookups.status === "ready" ? lookups : undefined;
 
-  const fieldErrors = { ...serverFieldErrors(create.error), ...clientErrors };
-  const failure = create.error ?? undefined;
+  const campaignValidation = validateCampaign(form, t);
+  const streamValidation = validateStreams(draft, t);
+  const serverErrors = serverFieldErrors(create.error);
+  const fieldErrors = {
+    ...serverErrors.campaign,
+    ...(submitted ? campaignValidation : {}),
+  };
+  const streamErrors: StreamErrors = {
+    ...(submitted ? streamValidation.required : {}),
+    ...streamValidation.immediate,
+    ...serverErrors.streams,
+  };
+  const mustCorrectStream = Object.keys(streamValidation.immediate).length > 0;
+  const failure = create.error;
 
-  function setField(field: FieldName, value: string) {
-    setForm((current) => ({ ...current, [field]: value }));
-    setClientErrors((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(([name]) => name !== field),
-      ),
-    );
+  function clearResponse() {
     if (create.isError || create.isSuccess) {
       create.reset();
     }
   }
 
+  function setField(field: CampaignField, value: string) {
+    setForm((current) => ({ ...current, [field]: value }));
+    clearResponse();
+  }
+
+  function editDraft(next: CreatorDraft) {
+    setDraft(next);
+    clearResponse();
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault();
-    const errors = validate(form);
-    setClientErrors(errors);
-    if (Object.keys(errors).length > 0) {
+    if (creating || ready === undefined) {
       return;
     }
-    create.mutate(toRequest(form), { onSuccess: () => setForm(EMPTY_FORM) });
+    setSubmitted(true);
+    if (
+      mustCorrectStream ||
+      Object.keys(campaignValidation).length > 0 ||
+      Object.keys(streamValidation.required).length > 0
+    ) {
+      return;
+    }
+    create.mutate(toRequest(form, draft), {
+      onSuccess: () => {
+        setForm(EMPTY_CAMPAIGN);
+        setDraft(initialDraft());
+        setSubmitted(false);
+      },
+    });
   }
 
   return (
     <section className="space-y-4">
-      <h1 className="text-2xl font-semibold">Creator</h1>
+      <h1 className="text-2xl font-semibold">{t("Creator")}</h1>
       {create.isSuccess && (
         <Alert variant="success" role="status">
           <AlertDescription>
-            Created campaign “{create.data.name}”.{" "}
-            <TextLink to={editorPath(create.data.campaign_id)}>Edit</TextLink>
+            {t("Created campaign “{name}” (#{id}).", {
+              name: create.data.name,
+              id: create.data.campaign_id,
+            })}{" "}
+            <TextLink to={editorPath(create.data.campaign_id)}>
+              {t("Edit")}
+            </TextLink>
             {" · "}
             <TextLink to={createdCampaignsPath()}>
-              View created campaigns
+              {t("View created campaigns")}
             </TextLink>
           </AlertDescription>
         </Alert>
       )}
       <Card>
         <CardHeader>
-          <CardTitle>New campaign</CardTitle>
+          <CardTitle>{t("New campaign")}</CardTitle>
           <CardDescription>
-            Creates the campaign in Keitaro with its stream and offer.
+            {t("Configure the campaign and its streams in Keitaro.")}
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={submit} noValidate className="grid gap-4">
-            <div className="grid gap-2">
-              <Label htmlFor="name">Name</Label>
-              <Input
-                id="name"
-                value={form.name}
-                onChange={(event) => setField("name", event.target.value)}
+            <fieldset disabled={creating} className="min-w-0 space-y-4">
+              <div className="grid gap-2">
+                <Label htmlFor="name">{t("Name")}</Label>
+                <Input
+                  id="name"
+                  value={form.name}
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  aria-describedby={fieldErrors.name ? "name-error" : undefined}
+                  onChange={(event) => setField("name", event.target.value)}
+                />
+                <FieldError id="name-error" message={fieldErrors.name} />
+              </div>
+              <LookupField
+                label={t("Domain")}
+                emptyMessage={t("No domain options in Keitaro")}
+                field="domain_id"
+                value={form.domain_id}
+                error={fieldErrors.domain_id}
+                options={ready?.domains}
+                onChange={setField}
               />
-              <FieldError message={fieldErrors.name} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="geo">Geo code</Label>
-              <Input
-                id="geo"
-                value={form.geo}
-                maxLength={2}
-                onChange={(event) =>
-                  setField("geo", event.target.value.toUpperCase())
+              <LookupField
+                label={t("Group")}
+                emptyMessage={t("No group options in Keitaro")}
+                field="group_id"
+                value={form.group_id}
+                error={fieldErrors.group_id}
+                options={ready?.groups}
+                onChange={setField}
+              />
+              <LookupField
+                label={t("Traffic source")}
+                emptyMessage={t("No traffic source options in Keitaro")}
+                field="traffic_source_id"
+                value={form.traffic_source_id}
+                error={fieldErrors.traffic_source_id}
+                options={ready?.trafficSources}
+                onChange={setField}
+              />
+              <CreatorStreams
+                draft={draft}
+                errors={streamErrors}
+                offers={ready?.offers}
+                failedStep={
+                  failure instanceof ApiError ? failure.step : undefined
                 }
+                failureId={failureId}
+                onChange={editDraft}
               />
-              <FieldError message={fieldErrors.geo} />
-            </div>
-            <LookupField
-              label="Offer"
-              field="offer_id"
-              value={form.offer_id}
-              error={fieldErrors.offer_id}
-              options={ready?.offers}
-              onChange={setField}
-              optionLabel={offerLabel}
-              optionDisabled={(offer) => offer.state !== "active"}
-            />
-            <LookupField
-              label="Domain"
-              field="domain_id"
-              value={form.domain_id}
-              error={fieldErrors.domain_id}
-              options={ready?.domains}
-              onChange={setField}
-            />
-            <LookupField
-              label="Group"
-              field="group_id"
-              value={form.group_id}
-              error={fieldErrors.group_id}
-              options={ready?.groups}
-              onChange={setField}
-            />
-            <LookupField
-              label="Traffic source"
-              field="traffic_source_id"
-              value={form.traffic_source_id}
-              error={fieldErrors.traffic_source_id}
-              options={ready?.trafficSources}
-              onChange={setField}
-            />
+              <FieldError id="streams-error" message={fieldErrors.streams} />
+            </fieldset>
             {lookups.status === "pending" && <Loading />}
             {lookups.status === "failed" && (
               <ErrorMessage error={lookups.error} onRetry={lookups.retry} />
             )}
             {failure && (
-              <Alert variant="destructive">
+              <Alert variant="destructive" id={failureId}>
                 <AlertDescription>
-                  {failure instanceof ApiError && failure.step ? (
-                    <strong>Step “{failure.step}”: </strong>
-                  ) : null}
-                  {failure.message}
+                  <ErrorText error={failure} />
                 </AlertDescription>
               </Alert>
             )}
             <Button
               type="submit"
               className="justify-self-start"
-              disabled={create.isPending || lookups.status !== "ready"}
+              disabled={creating || ready === undefined || mustCorrectStream}
             >
-              {create.isPending ? "Creating…" : "Create campaign"}
+              {creating ? t("Creating…") : t("Create campaign")}
             </Button>
           </form>
         </CardContent>

@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -10,6 +14,8 @@ import type {
   StreamOfferView,
   StreamView,
 } from "@/api/client";
+
+import { LanguageContext } from "@/i18n/language";
 
 import { EditorPage, parseCampaignId } from "./EditorPage";
 import { EDITOR_ROUTE } from "./paths";
@@ -28,19 +34,45 @@ function stream(
   id: number,
   offers: StreamOfferView[],
   removed: StreamView["removed"] = [],
+  fields: Partial<StreamView> = {},
 ): StreamView {
   return {
     id,
     name: `Stream ${id}`,
     position: 1,
     state: "active",
+    type: "default",
+    schema: "landings",
+    action_type: null,
+    action_payload: null,
+    filters: [],
     offers,
     removed,
+    ...fields,
   };
 }
 
 function detail(streams: StreamView[]): CampaignDetail {
-  return { campaign: { id: 5, name: "Spring", state: "active" }, streams };
+  return {
+    campaign: {
+      id: 5,
+      name: "Spring",
+      state: "active",
+      alias: "spring-alias",
+      type: "position",
+      domain: "https://spring.example",
+      domain_id: 21,
+      group: "Spring group",
+      group_id: 31,
+      traffic_source_id: 41,
+      cost_type: "CPC",
+      cost_value: "0.125",
+      cost_currency: "USD",
+      created_at: "2026-11-26T10:00:00Z",
+      updated_at: "2026-11-27T10:00:00Z",
+    },
+    streams,
+  };
 }
 
 const OFFERS: OfferOption[] = [1, 2, 3].map((id) => ({
@@ -69,9 +101,10 @@ function stubApi(handlers: Record<string, Handler>) {
 
 const CAMPAIGN = "GET /api/campaigns/5";
 const OFFER_LIST = "GET /api/offers";
+const TRAFFIC_SOURCES = "GET /api/traffic-sources";
 const SAVE = "PUT /api/streams/10/offers";
 
-function renderEditor(url = "/campaigns/5/edit") {
+function renderEditor(url = "/campaigns/5/edit", language: "en" | "ru" = "en") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -83,9 +116,11 @@ function renderEditor(url = "/campaigns/5/edit") {
     { initialEntries: [url] },
   );
   render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+    <LanguageContext value={language}>
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </LanguageContext>,
   );
   return router;
 }
@@ -98,6 +133,7 @@ function loaded(campaign: CampaignDetail = TWO_OFFERS) {
   return {
     [CAMPAIGN]: () => Response.json(campaign),
     [OFFER_LIST]: () => Response.json(OFFERS),
+    [TRAFFIC_SOURCES]: () => Response.json([{ id: 41, name: "Spring source" }]),
   };
 }
 
@@ -147,10 +183,13 @@ describe("EditorPage states", () => {
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
-  it("shows the empty state for a campaign without landings streams", async () => {
+  it("shows the campaign details and empty state for a campaign without streams", async () => {
     stubApi(loaded(detail([])));
     renderEditor();
-    expect(await screen.findByText(/no landings streams to edit/)).toBeTruthy();
+    expect(
+      await screen.findByText(/this campaign has no streams/i),
+    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Spring" })).toBeTruthy();
   });
 
   it("shows the empty state for a stream without offers", async () => {
@@ -169,6 +208,112 @@ describe("EditorPage states", () => {
     expect(screen.queryByText("Unsaved changes")).toBeNull();
     expect(button("Save").disabled).toBe(true);
     expect(button("Discard").disabled).toBe(true);
+  });
+});
+
+describe("EditorPage campaign and stream details", () => {
+  it("shows campaign fields and resolves the traffic source name", async () => {
+    stubApi(loaded(detail([])));
+    renderEditor();
+    const panel = await screen.findByLabelText("Campaign details");
+    const details = within(panel);
+    expect(details.getByRole("heading", { name: "Spring" })).toBeTruthy();
+    await details.findByText("Spring source");
+
+    for (const [label, value] of [
+      ["ID", "5"],
+      ["Alias", "spring-alias"],
+      ["State", "active"],
+      ["Type", "position"],
+      ["Domain", "https://spring.example"],
+      ["Domain ID", "21"],
+      ["Group", "Spring group"],
+      ["Group ID", "31"],
+      ["Traffic source", "Spring source"],
+      ["Traffic source ID", "41"],
+      ["Cost", "0.125"],
+    ] as const) {
+      const term = details.getByText(label, { selector: "dt" });
+      expect(term.nextElementSibling?.textContent).toContain(value);
+    }
+    const cost = details.getByText("Cost", {
+      selector: "dt",
+    }).nextElementSibling;
+    expect(cost?.textContent).toContain("USD");
+    expect(cost?.textContent).toContain("CPC");
+    expect(
+      Array.from(panel.querySelectorAll("time"), (time) => time.dateTime),
+    ).toEqual(["2026-11-26T10:00:00Z", "2026-11-27T10:00:00Z"]);
+  });
+
+  it.each(["pending", "missing"])(
+    "uses the source id while the lookup is %s",
+    async (state) => {
+      stubApi({
+        ...loaded(detail([])),
+        [TRAFFIC_SOURCES]: () =>
+          state === "pending"
+            ? new Promise<Response>(() => undefined)
+            : Response.json([{ id: 999, name: "Another source" }]),
+      });
+      renderEditor();
+      const panel = await screen.findByLabelText("Campaign details");
+      const source = within(panel).getByText("Traffic source", {
+        selector: "dt",
+      });
+      expect(source.nextElementSibling?.textContent).toContain("#41");
+      expect(within(panel).queryByText("Another source")).toBeNull();
+    },
+  );
+
+  it("renders every stream in position order with read-only redirect fields and editable offer filters", async () => {
+    const geo = stream(44, [], [], {
+      name: "Geo GB",
+      state: "disabled",
+      type: "regular",
+      schema: "redirect",
+      action_type: "http",
+      action_payload: "https://google.com",
+      filters: [{ name: "country", mode: "accept", payload: ["GB"] }],
+    });
+    const country = stream(45, [offerView(1, 100)], [], {
+      name: "Offers CA",
+      type: "regular",
+      position: 2,
+      filters: [{ name: "country", mode: "accept", payload: ["CA"] }],
+    });
+    const fallback = stream(10, [offerView(99, 100)], [], {
+      name: "Offers",
+      position: 3,
+    });
+    stubApi(loaded(detail([geo, country, fallback])));
+    renderEditor();
+
+    const redirect = within(await screen.findByLabelText("Stream Geo GB"));
+    expect(redirect.getByRole("heading", { name: "Geo GB" })).toBeTruthy();
+    expect(redirect.getByText("Redirect → https://google.com")).toBeTruthy();
+    expect(redirect.getByText("Country: GB")).toBeTruthy();
+    expect(redirect.getByText("disabled")).toBeTruthy();
+    expect(redirect.getByText("regular")).toBeTruthy();
+    expect(redirect.getByText("redirect", { exact: true })).toBeTruthy();
+    expect(redirect.queryByRole("button")).toBeNull();
+    expect(redirect.queryByRole("combobox")).toBeNull();
+    expect(redirect.queryByRole("link")).toBeNull();
+
+    const offers = within(screen.getByLabelText("Stream Offers CA"));
+    expect(offers.getByText("Country: CA")).toBeTruthy();
+    expect(offers.getByRole("button", { name: "Save" })).toBeTruthy();
+    const namedOffer = await offers.findByRole("row", { name: /Offer 1.*#1/ });
+    expect(namedOffer.textContent).toContain("Offer 1");
+    const fallbackStream = within(screen.getByLabelText("Stream Offers"));
+    expect(fallbackStream.getByText("Fallback (no filter)")).toBeTruthy();
+    expect(fallbackStream.getByText("Offer #99")).toBeTruthy();
+
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((node) => node.textContent),
+    ).toEqual(["Spring", "Geo GB", "Offers CA", "Offers"]);
   });
 });
 
@@ -368,17 +513,19 @@ describe("EditorPage editing", () => {
   });
 
   describe("removal history origin", () => {
+    const KEITARO_REMOVAL = {
+      offer_id: 2,
+      removed_at: "2026-11-20T10:00:00Z",
+      origin: "keitaro",
+      pinned_share: null,
+    } satisfies StreamView["removed"][number];
+
     const HISTORY = detail([
       stream(
         10,
         [offerView(1, 100)],
         [
-          {
-            offer_id: 2,
-            removed_at: "2026-11-20T10:00:00Z",
-            origin: "keitaro",
-            pinned_share: null,
-          },
+          KEITARO_REMOVAL,
           {
             offer_id: 3,
             removed_at: "2026-11-19T10:00:00Z",
@@ -388,6 +535,40 @@ describe("EditorPage editing", () => {
         ],
       ),
     ]);
+
+    it("shows an external removal on refocus without creating a local edit", async () => {
+      const user = userEvent.setup();
+      let campaign = TWO_OFFERS;
+      stubApi({ ...loaded(), [CAMPAIGN]: () => Response.json(campaign) });
+      const router = renderEditor();
+      await screen.findByRole("button", { name: "Remove Offer 2" });
+
+      campaign = detail([stream(10, [offerView(1, 50)], [KEITARO_REMOVAL])]);
+      try {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        await screen.findByRole("button", { name: "Bring back Offer 2" });
+      } finally {
+        focusManager.setFocused(undefined);
+      }
+
+      expect(
+        screen.queryByRole("button", { name: "Remove Offer 2" }),
+      ).toBeNull();
+      expect(screen.queryByText("Unsaved changes")).toBeNull();
+      expect(screen.getByText("Total: 50%")).toBeTruthy();
+      expect(button("Save").disabled).toBe(true);
+      expect(button("Discard").disabled).toBe(true);
+
+      await user.click(button("Bring back Offer 2"));
+      expect(screen.getByText("Unsaved changes")).toBeTruthy();
+      expect(button("Save").disabled).toBe(false);
+      await user.click(button("Discard"));
+      expect(screen.getByText("Total: 50%")).toBeTruthy();
+      expect(screen.queryByText("Unsaved changes")).toBeNull();
+      await act(() => router.navigate("/other"));
+      expect(screen.getByText("Other page")).toBeTruthy();
+    });
 
     it("labels a Keitaro removal as noticed, with its help text", async () => {
       stubApi(loaded(HISTORY));
@@ -556,6 +737,159 @@ describe("EditorPage saving", () => {
     });
   });
 
+  describe("save confirmation", () => {
+    const saved = stream(10, [offerView(1, 100)]);
+    const two = detail([
+      stream(10, [offerView(1, 50), offerView(2, 50)]),
+      stream(11, [offerView(1, 50), offerView(2, 50)]),
+    ]);
+
+    async function saveFirstStream(
+      user: ReturnType<typeof userEvent.setup>,
+      language: "en" | "ru" = "en",
+    ) {
+      stubApi({ ...loaded(two), [SAVE]: () => Response.json(saved) });
+      renderEditor("/campaigns/5/edit", language);
+      const ru = language === "ru";
+      const card = within(
+        await screen.findByLabelText(
+          ru ? "Поток Stream 10" : "Stream Stream 10",
+        ),
+      );
+      await user.click(
+        await card.findByRole("button", {
+          name: ru ? "Удалить «Offer 2»" : "Remove Offer 2",
+        }),
+      );
+      await user.click(
+        card.getByRole("button", { name: ru ? "Сохранить" : "Save" }),
+      );
+      return card;
+    }
+
+    it("shows Saved on the saved stream only", async () => {
+      const user = userEvent.setup();
+      const card = await saveFirstStream(user);
+      const badge = await card.findByText("Saved");
+      expect(badge.className).toContain("text-success");
+      expect(badge.closest("[role=status]")).toBeTruthy();
+      expect(card.queryByText("Unsaved changes")).toBeNull();
+      const other = within(screen.getByLabelText("Stream Stream 11"));
+      expect(other.getByRole("status").textContent).toBe("");
+    });
+
+    it("replaces Saved with Unsaved changes on the next edit", async () => {
+      const user = userEvent.setup();
+      const card = await saveFirstStream(user);
+      await card.findByText("Saved");
+
+      await user.click(card.getByRole("button", { name: "Remove Offer 1" }));
+      expect(card.getByText("Unsaved changes")).toBeTruthy();
+      expect(card.queryByText("Saved")).toBeNull();
+    });
+
+    it("shows neither badge after an edit is discarded", async () => {
+      const user = userEvent.setup();
+      const card = await saveFirstStream(user);
+      await card.findByText("Saved");
+
+      await user.click(card.getByRole("button", { name: "Remove Offer 1" }));
+      await user.click(card.getByRole("button", { name: "Discard" }));
+      expect(card.queryByText("Unsaved changes")).toBeNull();
+      expect(card.queryByText("Saved")).toBeNull();
+    });
+
+    async function refocus() {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    }
+
+    it("keeps Saved when a refetch returns identical data", async () => {
+      const user = userEvent.setup();
+      let campaign = two;
+      const fetchMock = stubApi({
+        ...loaded(),
+        [CAMPAIGN]: () => Response.json(campaign),
+        [SAVE]: () => Response.json(saved),
+      });
+      renderEditor();
+      const card = within(await screen.findByLabelText("Stream Stream 10"));
+      await user.click(
+        await card.findByRole("button", { name: "Remove Offer 2" }),
+      );
+      await user.click(card.getByRole("button", { name: "Save" }));
+      await card.findByText("Saved");
+
+      campaign = detail([saved, two.streams[1] as StreamView]);
+      const campaignGets = () =>
+        fetchMock.mock.calls.filter(
+          ([url]) => String(url) === "/api/campaigns/5",
+        ).length;
+      try {
+        await refocus();
+        await waitFor(() => expect(campaignGets()).toBe(2));
+      } finally {
+        focusManager.setFocused(undefined);
+      }
+      expect(card.getByText("Saved")).toBeTruthy();
+      expect(card.queryByText("Unsaved changes")).toBeNull();
+    });
+
+    it("drops Saved when a refetch changes the saved stream elsewhere", async () => {
+      const user = userEvent.setup();
+      let campaign = two;
+      stubApi({
+        ...loaded(),
+        [CAMPAIGN]: () => Response.json(campaign),
+        [SAVE]: () => Response.json(saved),
+      });
+      renderEditor();
+      const card = within(await screen.findByLabelText("Stream Stream 10"));
+      await user.click(
+        await card.findByRole("button", { name: "Remove Offer 2" }),
+      );
+      await user.click(card.getByRole("button", { name: "Save" }));
+      await card.findByText("Saved");
+
+      campaign = detail([
+        stream(10, [offerView(1, 60), offerView(3, 40)]),
+        two.streams[1] as StreamView,
+      ]);
+      try {
+        await refocus();
+        await screen.findByText("Offer 3");
+      } finally {
+        focusManager.setFocused(undefined);
+      }
+      await waitFor(() => expect(card.queryByText("Saved")).toBeNull());
+      expect(card.queryByText("Unsaved changes")).toBeNull();
+    });
+
+    it("shows the error and no Saved when the save fails", async () => {
+      const user = userEvent.setup();
+      stubApi({
+        ...loaded(two),
+        [SAVE]: () =>
+          Response.json({ error: "Keitaro is down" }, { status: 502 }),
+      });
+      renderEditor();
+      const card = within(await screen.findByLabelText("Stream Stream 10"));
+      await user.click(
+        await card.findByRole("button", { name: "Remove Offer 2" }),
+      );
+      await user.click(card.getByRole("button", { name: "Save" }));
+      expect(await card.findByText(/Keitaro is down/)).toBeTruthy();
+      expect(card.queryByText("Saved")).toBeNull();
+      expect(card.getByText("Unsaved changes")).toBeTruthy();
+    });
+
+    it("shows the Russian text", async () => {
+      const user = userEvent.setup();
+      const card = await saveFirstStream(user, "ru");
+      expect(await card.findByText("Сохранено")).toBeTruthy();
+    });
+  });
+
   it("shows a 422 with its field errors and keeps the draft", async () => {
     const user = userEvent.setup();
     stubApi({
@@ -613,8 +947,8 @@ describe("EditorPage saving", () => {
     renderEditor();
     await removeOne(user);
     await user.click(button("Save"));
-    expect(await screen.findByText(/Step “update_stream”/)).toBeTruthy();
-    expect(screen.getByText(/Keitaro rejected the update/)).toBeTruthy();
+    expect(await screen.findByText(/Keitaro rejected the update/)).toBeTruthy();
+    expect(screen.queryByText(/Step “/)).toBeNull();
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
   });
 

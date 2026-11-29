@@ -1,5 +1,6 @@
 import {
   keepPreviousData,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
@@ -49,19 +50,30 @@ export interface OfferOption {
 /** Mirrors `CreateCampaignRequest` in `backend/src/adrobot/api/schemas.py`. */
 export interface CreateCampaignRequest {
   name: string;
-  geo: string;
-  offer_id: number;
   domain_id: number;
   group_id: number;
   traffic_source_id: number;
+  geo_stream: GeoStreamIn;
+  offer_stream: OfferStreamIn;
+}
+
+/** Mirrors `GeoStreamIn` in `backend/src/adrobot/api/schemas.py`. */
+export interface GeoStreamIn {
+  geo: string;
+  url: string;
+}
+
+/** Mirrors `OfferStreamIn` in `backend/src/adrobot/api/schemas.py`. */
+export interface OfferStreamIn {
+  offers: DraftOfferIn[];
 }
 
 /** Mirrors `CampaignCreated` in `backend/src/adrobot/api/schemas.py`. */
 export interface CampaignCreated {
   campaign_id: number;
+  name: string;
   geo_stream_id: number;
   offer_stream_id: number;
-  name: string;
 }
 
 /** Mirrors `CreatedCampaignItem`; `created_at` is an ISO 8601 UTC string, `name` and `state` are null when `deleted`. */
@@ -114,19 +126,47 @@ export interface RemovedOfferView {
   pinned_share: number | null;
 }
 
-/** Mirrors `StreamView`: a `landings` stream, its removed offers newest first. */
+/** Mirrors `StreamFilterView` in `backend/src/adrobot/api/schemas.py`. */
+export interface StreamFilterView {
+  name: string;
+  mode: string;
+  payload: unknown;
+}
+
+/** Mirrors `StreamView` in `backend/src/adrobot/api/schemas.py`. */
 export interface StreamView {
   id: number;
   name: string;
   position: number;
   state: string;
+  type: string;
+  schema: string;
+  action_type: string | null;
+  action_payload: string | null;
+  filters: StreamFilterView[];
   offers: StreamOfferView[];
   removed: RemovedOfferView[];
 }
 
+/** Mirrors `CampaignInfo` with a decimal cost string and ISO 8601 UTC timestamps. */
+export interface CampaignInfo extends CampaignSummary {
+  alias: string;
+  type: string;
+  domain: string | null;
+  group: string;
+  group_id: number;
+  traffic_source_id: number;
+  domain_id: number | null;
+  cost_type: string;
+  cost_value: string;
+  cost_currency: string;
+  created_at: string;
+  updated_at: string;
+}
+
 /** Mirrors `CampaignDetail` in `backend/src/adrobot/api/schemas.py`. */
 export interface CampaignDetail {
-  campaign: CampaignSummary;
+  campaign: CampaignInfo;
   streams: StreamView[];
 }
 
@@ -177,6 +217,10 @@ export class ApiError extends Error {
 
 export type FailureKind = "server" | "keitaro";
 
+export const ADROBOT_UNREACHABLE = "Cannot reach the Adrobot server";
+export const KEITARO_UNREACHABLE_PREFIX = "Keitaro is unreachable: ";
+export const NON_JSON_RESPONSE = "The server returned a non-JSON response";
+
 /**
  * Only a 502 with an `ErrorBody` is Keitaro's failure relayed by the backend.
  *
@@ -192,11 +236,11 @@ export function failureKind(error: Error): FailureKind {
 export function describeFailure(errors: Error[]): ApiError {
   const server = errors.some((error) => failureKind(error) === "server");
   if (server || errors.length === 0) {
-    return new ApiError(0, "Cannot reach the Adrobot server");
+    return new ApiError(0, ADROBOT_UNREACHABLE);
   }
   return new ApiError(
     502,
-    `Keitaro is unreachable: ${errors[0]?.message ?? "unknown error"}`,
+    KEITARO_UNREACHABLE_PREFIX + (errors[0]?.message ?? "unknown error"),
     { hasBody: true },
   );
 }
@@ -259,10 +303,7 @@ async function request<T>(
   try {
     return JSON.parse(text) as T; // IMPORTANT: the caller names the response type; no runtime validation.
   } catch {
-    throw new ApiError(
-      response.status,
-      "The server returned a non-JSON response",
-    );
+    throw new ApiError(response.status, NON_JSON_RESPONSE);
   }
 }
 
@@ -306,8 +347,15 @@ export function useTrafficSources() {
   });
 }
 
+const createCampaignKey = ["create-campaign"] as const;
+
+export function useCreateCampaignPending() {
+  return useIsMutating({ mutationKey: createCampaignKey, exact: true }) > 0;
+}
+
 export function useCreateCampaign() {
   return useMutation({
+    mutationKey: createCampaignKey,
     mutationFn: (request: CreateCampaignRequest) =>
       apiPost<CampaignCreated>("/campaigns", request),
   });

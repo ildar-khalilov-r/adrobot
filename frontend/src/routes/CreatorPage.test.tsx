@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { LanguageContext } from "@/i18n/language";
 
 import { CreatorPage } from "./CreatorPage";
 
@@ -11,19 +13,23 @@ type Handler = () => Response | Promise<Response>;
 const LOOKUPS: Record<string, unknown> = {
   "/api/offers": [
     { id: 11, name: "Offer A", state: "active", country: ["US", "CA"] },
+    { id: 12, name: "Offer B", state: "active", country: [] },
   ],
   "/api/domains": [{ id: 21, name: "dom.example" }],
   "/api/groups": [{ id: 31, name: "Group 1" }],
   "/api/traffic-sources": [{ id: 41, name: "Source 1" }],
 };
 
+const CREATED = {
+  campaign_id: 7,
+  name: "Spring",
+  geo_stream_id: 8,
+  offer_stream_id: 9,
+};
+
 function stubApi(
   overrides: Record<string, Handler> = {},
-  create: Handler = () =>
-    Response.json(
-      { campaign_id: 7, geo_stream_id: 8, offer_stream_id: 9, name: "Spring" },
-      { status: 201 },
-    ),
+  create: Handler = () => Response.json(CREATED, { status: 201 }),
 ) {
   const fetchMock = vi.fn<typeof fetch>((input, init) => {
     const path = String(input);
@@ -40,17 +46,17 @@ function stubApi(
   return fetchMock;
 }
 
-function renderPage() {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  render(
+function renderPage(
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <CreatorPage />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -304,32 +310,29 @@ describe("CreatorPage submit", () => {
           .hasAttribute("disabled"),
       ).toBe(true),
     );
+    expect(screen.getByLabelText("Name").matches(":disabled")).toBe(true);
+    expect(screen.getByLabelText("Traffic source").matches(":disabled")).toBe(
+      true,
+    );
     const post = fetchMock.mock.calls.find(
       ([, init]) => init?.method === "POST",
     );
     expect(post?.[0]).toBe("/api/campaigns");
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({
       name: "Spring",
-      geo: "US",
-      offer_id: 11,
       domain_id: 21,
       group_id: 31,
       traffic_source_id: 41,
+      geo_stream: { geo: "US", url: "https://google.com" },
+      offer_stream: {
+        offers: [{ offer_id: 11, share: 100, pinned: false }],
+      },
     });
 
-    finish(
-      Response.json(
-        {
-          campaign_id: 7,
-          geo_stream_id: 8,
-          offer_stream_id: 9,
-          name: "Spring",
-        },
-        { status: 201 },
-      ),
-    );
+    finish(Response.json(CREATED, { status: 201 }));
     const link = await screen.findByRole("link", { name: "Edit" });
     expect(link.getAttribute("href")).toBe("/campaigns/7/edit");
+    expect(screen.getByRole("status").textContent).toContain("#7");
     expect(
       screen
         .getByRole("link", { name: "View created campaigns" })
@@ -337,12 +340,117 @@ describe("CreatorPage submit", () => {
     ).toBe("/campaigns?filter=created");
   });
 
+  it("keeps Create locked if the page reopens before a prior submission finishes", async () => {
+    let finish: (response: Response) => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const fetchMock = stubApi({}, () => pending);
+    const user = userEvent.setup();
+    const { client, unmount } = renderPage();
+    await fillValidForm(user);
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    await screen.findByRole("button", { name: "Creating…" });
+    unmount();
+
+    renderPage(client);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Creating…" })
+        .disabled,
+    ).toBe(true);
+    expect(screen.getByLabelText("Name").matches(":disabled")).toBe(true);
+
+    finish(Response.json(CREATED, { status: 201 }));
+    const button = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Create campaign",
+    });
+    expect(button.disabled).toBe(false);
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
+  });
+
+  it("shows only the fixed pair and submits an edited redirect URL", async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubApi();
+    renderPage();
+
+    const streams = screen.getByRole("region", { name: "Streams" });
+    expect(within(streams).getAllByRole("group")).toEqual([
+      within(streams).getByRole("group", { name: "Geo stream" }),
+      within(streams).getByRole("group", { name: "Offer stream" }),
+    ]);
+    expect(
+      within(streams).queryByRole("button", {
+        name: /(?:add|remove).*stream/i,
+      }),
+    ).toBeNull();
+
+    await fillValidForm(user);
+    const redirect = within(streams).getByLabelText("Redirect URL");
+    await user.clear(redirect);
+    await user.type(redirect, "https://example.org/lander");
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    await screen.findByRole("link", { name: "Edit" });
+    const post = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(JSON.parse(String(post?.[1]?.body)).geo_stream).toEqual({
+      geo: "US",
+      url: "https://example.org/lander",
+    });
+  });
+
+  it("rebalances shares, disables Create over 100 pinned, and submits the corrected pins", async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubApi();
+    renderPage();
+    await fillValidForm(user);
+    await choose(user, "Offer", "Offer B · active");
+    const fallback = within(
+      screen.getByRole("group", { name: "Offer stream" }),
+    );
+    const create = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Create campaign",
+    });
+    await user.click(fallback.getByRole("checkbox", { name: "Pin Offer A" }));
+    await user.click(fallback.getByRole("checkbox", { name: "Pin Offer B" }));
+    const share = fallback.getByLabelText<HTMLInputElement>("Share of Offer A");
+    await user.clear(share);
+    await user.type(share, "70");
+    expect(fallback.getByText(/Total 120%.*must be 100%/)).toBeTruthy();
+    expect(create.disabled).toBe(true);
+
+    await user.click(fallback.getByRole("checkbox", { name: "Pin Offer B" }));
+    expect(create.disabled).toBe(false);
+    await user.click(create);
+    await screen.findByRole("link", { name: "Edit" });
+    const post = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(JSON.parse(String(post?.[1]?.body)).offer_stream).toEqual({
+      offers: [
+        { offer_id: 11, share: 70, pinned: true },
+        { offer_id: 12, share: 30, pinned: false },
+      ],
+    });
+  });
+
   it("shows server field errors inline for a 422", async () => {
     stubApi({}, () =>
       Response.json(
         {
           error: "Request validation failed",
-          fields: [{ loc: ["body", "geo"], message: "Invalid country code" }],
+          fields: [
+            {
+              loc: ["body", "geo_stream", "geo"],
+              message: "Invalid country code",
+            },
+            {
+              loc: ["body", "offer_stream", "offers", 0, "share"],
+              message: "Share is too large",
+            },
+          ],
         },
         { status: 422 },
       ),
@@ -355,6 +463,12 @@ describe("CreatorPage submit", () => {
     expect(
       message.closest("div")?.contains(screen.getByLabelText("Geo code")),
     ).toBe(true);
+    const offerMessage = screen.getByText("Share is too large");
+    expect(
+      offerMessage
+        .closest("fieldset")
+        ?.contains(screen.getByRole("combobox", { name: "Offer" })),
+    ).toBe(true);
     expect(screen.getByRole("alert").textContent).toBe(
       "Request validation failed",
     );
@@ -363,28 +477,121 @@ describe("CreatorPage submit", () => {
     );
   });
 
-  it("names the failed step for a 502", async () => {
+  it("shows a 422 on an unmapped stream field in the shared streams slot", async () => {
     stubApi({}, () =>
       Response.json(
         {
-          error: "Creating the geo stream failed: boom",
-          step: "geo_stream",
+          error: "Request validation failed",
+          fields: [
+            {
+              loc: ["body", "geo_stream", "kind"],
+              message: "Extra inputs are not permitted",
+            },
+          ],
         },
-        { status: 502 },
+        { status: 422 },
       ),
     );
     const user = userEvent.setup();
     renderPage();
     await fillValidForm(user);
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("geo_stream");
-    expect(alert.textContent).toContain("Creating the geo stream failed: boom");
-    expect(screen.queryByRole("link")).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: "Create campaign" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+    const message = await screen.findByText("Extra inputs are not permitted");
+    expect(message.id).toBe("streams-error");
+  });
+
+  it("shows a 422 on an unmapped top-level body field in the shared streams slot", async () => {
+    stubApi({}, () =>
+      Response.json(
+        {
+          error: "Request validation failed",
+          fields: [
+            {
+              loc: ["body", "streams"],
+              message: "Extra inputs are not permitted",
+            },
+          ],
+        },
+        { status: 422 },
+      ),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await fillValidForm(user);
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    const message = await screen.findByText("Extra inputs are not permitted");
+    expect(message.id).toBe("streams-error");
+  });
+
+  it.each([
+    {
+      step: "geo_stream",
+      error: "Creating the geo stream failed: boom",
+      failed: "Geo stream",
+      other: "Offer stream",
+    },
+    {
+      step: "offer_stream",
+      error: "Creating the offer stream failed: boom",
+      failed: "Offer stream",
+      other: "Geo stream",
+    },
+  ])(
+    "points at the $failed fieldset for a 502 on $step",
+    async ({ step, error, failed, other }) => {
+      stubApi({}, () => Response.json({ error, step }, { status: 502 }));
+      const user = userEvent.setup();
+      renderPage();
+      await fillValidForm(user);
+      await user.click(screen.getByRole("button", { name: "Create campaign" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(error);
+      expect(
+        screen
+          .getByRole("group", { name: failed })
+          .getAttribute("aria-describedby"),
+      ).toBe(alert.id);
+      expect(
+        screen
+          .getByRole("group", { name: other })
+          .getAttribute("aria-describedby"),
+      ).toBeNull();
+      expect(screen.queryByRole("link")).toBeNull();
+      expect(
+        screen
+          .getByRole("button", { name: "Create campaign" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    },
+  );
+
+  it("shows the failed step label in Russian next to the backend message", async () => {
+    const error = "Creating the offer stream failed: boom";
+    stubApi({}, () =>
+      Response.json({ error, step: "offer_stream" }, { status: 502 }),
+    );
+    const user = userEvent.setup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const page = (language: "en" | "ru") => (
+      <LanguageContext value={language}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <CreatorPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </LanguageContext>
+    );
+    const { rerender } = render(page("en"));
+    await fillValidForm(user);
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    await screen.findByRole("alert");
+
+    rerender(page("ru"));
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Этап «Создание потока офферов»:");
+    expect(alert.textContent).toContain(error);
   });
 });

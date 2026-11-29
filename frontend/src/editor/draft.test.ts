@@ -1,21 +1,22 @@
 import { describe, expect, it } from "vitest";
 
 import type { StreamOfferView, StreamView } from "@/api/client";
+import { draftRows, draftTotal } from "@/offers/draftOffers";
+import { validateShares } from "@/offers/shares";
 
 import {
   bringBackProblem,
   createDraft,
   draftReducer,
-  draftRows,
-  draftTotal,
+  draftView,
   isDirty,
   pinProblem,
   removedCompletely,
   toSaveRequest,
   type Draft,
   type DraftAction,
+  type SavedStream,
 } from "./draft";
-import { validateShares } from "./shares";
 
 function offer(id: number, share: number, pin?: number): StreamOfferView {
   return {
@@ -30,8 +31,8 @@ function offer(id: number, share: number, pin?: number): StreamOfferView {
 function stream(
   offers: StreamOfferView[],
   removed: StreamView["removed"] = [],
-): StreamView {
-  return { id: 1, name: "s", position: 1, state: "active", offers, removed };
+): SavedStream {
+  return { offers, removed };
 }
 
 const HISTORY: StreamView["removed"] = [
@@ -92,10 +93,20 @@ describe("createDraft", () => {
     expect(draftIssues(draft)).toEqual([]);
   });
 
-  it("is dirty when Keitaro's shares break the rule, since saving rewrites them", () => {
-    expect(isDirty(createDraft(stream([offer(10, 60), offer(11, 40)])))).toBe(
-      true,
-    );
+  it("shows Keitaro's shares until a local edit changes the draft", () => {
+    const draft = createDraft(stream([offer(10, 60), offer(11, 40)]));
+    expect(draftView(draft)).toEqual({
+      dirty: false,
+      rows: [
+        { offerId: 10, share: 60, pinned: false },
+        { offerId: 11, share: 40, pinned: false },
+      ],
+    });
+
+    const pinned = apply(draft, { type: "pin", offerId: 10 });
+    expect(isDirty(pinned)).toBe(true);
+    expect(pinned.offers[0]?.pin).toBe(60);
+    expect(isDirty(apply(pinned, { type: "unpin", offerId: 10 }))).toBe(false);
   });
 });
 

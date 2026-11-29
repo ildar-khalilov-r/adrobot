@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 
+import { useLanguage } from "@/i18n/language";
+
 import { Button } from "@/components/ui/button";
+import { english, type Translate } from "@/i18n/messages";
 
 /** The rows a page shows: where it starts, how many it holds, and the grand total when the API reports one. */
 export interface PageShown {
@@ -9,9 +12,16 @@ export interface PageShown {
   total?: number;
 }
 
+const EMPTY_PAGE_MESSAGES = {
+  campaigns: "No campaigns at offset {offset}{suffix}",
+  rows: "No rows at offset {offset}{suffix}",
+} as const;
+
+type PageNoun = keyof typeof EMPTY_PAGE_MESSAGES;
+
 interface PagerProps {
   shown: PageShown | undefined;
-  noun: string;
+  noun: PageNoun;
   offset: number;
   isFetching: boolean;
   canNext: boolean;
@@ -19,12 +29,18 @@ interface PagerProps {
   onNext: () => void;
 }
 
-export function pagerSummary(shown: PageShown, noun: string): string {
-  const of = shown.total === undefined ? "" : ` of ${shown.total}`;
+export function pagerSummary(
+  shown: PageShown,
+  noun: PageNoun,
+  t: Translate = english,
+): string {
+  const suffix =
+    shown.total === undefined ? "" : t(" of {total}", { total: shown.total });
   if (shown.count === 0) {
-    return `No ${noun} at offset ${shown.offset}${of}`;
+    const { offset } = shown;
+    return t(EMPTY_PAGE_MESSAGES[noun], { offset, suffix });
   }
-  return `${shown.offset + 1}–${shown.offset + shown.count}${of}`;
+  return `${shown.offset + 1}–${shown.offset + shown.count}${suffix}`;
 }
 
 /** Previous/Next with a summary of the rows shown; both buttons are disabled while a page loads. */
@@ -37,10 +53,14 @@ export function Pager({
   onPrevious,
   onNext,
 }: PagerProps) {
+  const { t } = useLanguage();
   return (
-    <nav aria-label="Pagination" className="flex items-center justify-between">
+    <nav
+      aria-label={t("Pagination")}
+      className="flex items-center justify-between"
+    >
       <p className="text-sm text-muted-foreground">
-        {shown ? pagerSummary(shown, noun) : null}
+        {shown ? pagerSummary(shown, noun, t) : null}
       </p>
       <div className="flex gap-2">
         <Button
@@ -48,14 +68,14 @@ export function Pager({
           disabled={offset === 0 || isFetching}
           onClick={onPrevious}
         >
-          Previous
+          {t("Previous")}
         </Button>
         <Button
           variant="outline"
           disabled={!canNext || isFetching}
           onClick={onNext}
         >
-          Next
+          {t("Next")}
         </Button>
       </div>
     </nav>

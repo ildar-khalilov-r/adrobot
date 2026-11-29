@@ -86,15 +86,12 @@ describe("apiGet", () => {
     await expect(apiGet("/x")).rejects.toBeInstanceOf(ApiError);
   });
 
-  it("carries the failed creation step", async () => {
+  it("carries the failed campaign creation step", async () => {
     stubFetch(
-      Response.json(
-        { error: "x failed", step: "offer_stream" },
-        { status: 502 },
-      ),
+      Response.json({ error: "x failed", step: "geo_stream" }, { status: 502 }),
     );
     await expect(apiPost("/campaigns", {})).rejects.toMatchObject({
-      step: "offer_stream",
+      step: "geo_stream",
     });
   });
 

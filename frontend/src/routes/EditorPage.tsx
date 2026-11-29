@@ -1,10 +1,14 @@
 import { useCallback, useState } from "react";
 import { useParams } from "react-router-dom";
 
+import { useLanguage } from "@/i18n/language";
+
 import { useCampaign } from "@/api/client";
+import { CampaignDetails } from "@/editor/CampaignDetails";
+import { StreamCard } from "@/editor/StreamCard";
 import { StreamEditor } from "@/editor/StreamEditor";
 import { useLeaveGuard } from "@/editor/useLeaveGuard";
-import { QueryBoundary } from "@/components/StateViews";
+import { EmptyState, QueryBoundary } from "@/components/StateViews";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TextLink } from "@/components/ui/text-link";
 
@@ -18,6 +22,7 @@ export function parseCampaignId(value: string): number | null {
 }
 
 function CampaignEditor({ campaignId }: { campaignId: number }) {
+  const { t } = useLanguage();
   const query = useCampaign(campaignId);
   const [dirtyStreams, setDirtyStreams] = useState<ReadonlySet<number>>(
     new Set(),
@@ -38,22 +43,26 @@ function CampaignEditor({ campaignId }: { campaignId: number }) {
   }, []);
   useLeaveGuard(dirtyStreams.size > 0);
   return (
-    <QueryBoundary
-      query={query}
-      isEmpty={(detail) => detail.streams.length === 0}
-      emptyMessage="This campaign has no landings streams to edit."
-    >
+    <QueryBoundary query={query}>
       {(detail) => (
         <div className="space-y-4">
-          <h2 className="text-lg font-medium">{detail.campaign.name}</h2>
-          {detail.streams.map((stream) => (
-            <StreamEditor
-              key={stream.id}
-              campaignId={campaignId}
-              stream={stream}
-              onDirtyChange={onDirtyChange}
-            />
-          ))}
+          <CampaignDetails campaign={detail.campaign} />
+          {detail.streams.length === 0 ? (
+            <EmptyState message={t("This campaign has no streams.")} />
+          ) : (
+            detail.streams.map((stream) =>
+              stream.schema === "landings" ? (
+                <StreamEditor
+                  key={stream.id}
+                  campaignId={campaignId}
+                  stream={stream}
+                  onDirtyChange={onDirtyChange}
+                />
+              ) : (
+                <StreamCard key={stream.id} stream={stream} />
+              ),
+            )
+          )}
         </div>
       )}
     </QueryBoundary>
@@ -61,18 +70,19 @@ function CampaignEditor({ campaignId }: { campaignId: number }) {
 }
 
 export function EditorPage() {
+  const { t } = useLanguage();
   const { id: raw = "" } = useParams();
   const campaignId = parseCampaignId(raw);
 
   return (
     <section className="space-y-4">
-      <h1 className="text-2xl font-semibold">Editor</h1>
+      <h1 className="text-2xl font-semibold">{t("Editor")}</h1>
       {campaignId === null ? (
         <Alert>
           <AlertDescription>
-            “{raw}” is not a valid campaign id.{" "}
+            {t("“{id}” is not a valid campaign id.", { id: raw })}{" "}
             <TextLink to="/campaigns">
-              Choose one from the campaigns list
+              {t("Choose one from the campaigns list")}
             </TextLink>
             .
           </AlertDescription>

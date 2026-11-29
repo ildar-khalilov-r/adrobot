@@ -2,8 +2,9 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { StreamView } from "@/api/client";
+import { draftRows } from "@/offers/draftOffers";
 
-import { draftRows, isDirty } from "./draft";
+import { isDirty } from "./draft";
 import { useStreamDraft } from "./useStreamDraft";
 
 function stream(shares: number[]): StreamView {
@@ -12,6 +13,11 @@ function stream(shares: number[]): StreamView {
     name: "s",
     position: 1,
     state: "active",
+    type: "default",
+    schema: "landings",
+    action_type: null,
+    action_payload: null,
+    filters: [],
     offers: shares.map((share, index) => ({
       offer_id: 10 + index,
       share,

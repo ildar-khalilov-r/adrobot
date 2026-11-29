@@ -6,7 +6,10 @@ import { cn } from "@/lib/utils";
 export function TextLink({ className, ...props }: ComponentProps<typeof Link>) {
   return (
     <Link
-      className={cn("font-medium underline underline-offset-4", className)}
+      className={cn(
+        "text-primary font-medium underline underline-offset-4",
+        className,
+      )}
       {...props}
     />
   );

@@ -1,5 +1,7 @@
 import { useSearchParams } from "react-router-dom";
 
+import { useLanguage } from "@/i18n/language";
+
 import {
   useCampaigns,
   useCreatedCampaigns,
@@ -23,9 +25,10 @@ import { PAGE_SIZE, usePagedOffset } from "@/components/usePagedOffset";
 import { CREATED_FILTER, editorPath, FILTER_PARAM } from "@/routes/paths";
 
 function EditLink({ id, name }: { id: number; name: string }) {
+  const { t } = useLanguage();
   return (
-    <TextLink to={editorPath(id)} aria-label={`Edit ${name}`}>
-      Edit
+    <TextLink to={editorPath(id)} aria-label={t("Edit {name}", { name })}>
+      {t("Edit")}
     </TextLink>
   );
 }
@@ -45,12 +48,13 @@ function CampaignRow({ campaign }: { campaign: CampaignSummary }) {
 }
 
 function CreatedRow({ item }: { item: CreatedCampaignItem }) {
+  const { language, t } = useLanguage();
   return (
     <TableRow>
       <TableCell>
         {item.deleted ? (
           <span className="text-muted-foreground italic">
-            deleted in Keitaro
+            {t("deleted in Keitaro")}
           </span>
         ) : (
           item.name
@@ -59,7 +63,9 @@ function CreatedRow({ item }: { item: CreatedCampaignItem }) {
       <TableCell>
         {item.state !== null && <StateBadge state={item.state} />}
       </TableCell>
-      <TableCell>{new Date(item.created_at).toLocaleString()}</TableCell>
+      <TableCell>
+        {new Date(item.created_at).toLocaleString(language)}
+      </TableCell>
       <TableCell>
         {!item.deleted && (
           <EditLink
@@ -73,6 +79,7 @@ function CreatedRow({ item }: { item: CreatedCampaignItem }) {
 }
 
 function AllCampaigns() {
+  const { t } = useLanguage();
   const paging = usePagedOffset();
   const { offset } = paging;
   const query = useCampaigns(offset, PAGE_SIZE);
@@ -85,18 +92,18 @@ function AllCampaigns() {
         isEmpty={(page) => page.items.length === 0}
         emptyMessage={
           offset > 0
-            ? "No campaigns on this page."
-            : "Keitaro has no campaigns yet."
+            ? t("No campaigns on this page.")
+            : t("Keitaro has no campaigns yet.")
         }
       >
         {(page) => (
           <StalePage stale={query.isPlaceholderData}>
-            <Table aria-label="Campaigns">
+            <Table aria-label={t("Campaigns")}>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>State</TableHead>
-                  <TableHead>Editor</TableHead>
+                  <TableHead>{t("Name")}</TableHead>
+                  <TableHead>{t("State")}</TableHead>
+                  <TableHead>{t("Editor")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -128,6 +135,7 @@ function AllCampaigns() {
 }
 
 function CreatedCampaigns() {
+  const { t } = useLanguage();
   const paging = usePagedOffset();
   const { offset } = paging;
   const query = useCreatedCampaigns(offset, PAGE_SIZE);
@@ -141,19 +149,19 @@ function CreatedCampaigns() {
         isEmpty={(page) => page.items.length === 0}
         emptyMessage={
           offset > 0
-            ? "No campaigns on this page."
-            : "No campaigns created here yet."
+            ? t("No campaigns on this page.")
+            : t("No campaigns created here yet.")
         }
       >
         {(page) => (
           <StalePage stale={query.isPlaceholderData}>
-            <Table aria-label="Created campaigns">
+            <Table aria-label={t("Created campaigns")}>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>State</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead>Editor</TableHead>
+                  <TableHead>{t("Name")}</TableHead>
+                  <TableHead>{t("State")}</TableHead>
+                  <TableHead>{t("Created")}</TableHead>
+                  <TableHead>{t("Editor")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -190,6 +198,7 @@ const FILTERS = [
 ] as const;
 
 export function CampaignListPage() {
+  const { t } = useLanguage();
   const [params, setParams] = useSearchParams();
   const filter =
     params.get(FILTER_PARAM) === CREATED_FILTER ? CREATED_FILTER : "all";
@@ -200,8 +209,8 @@ export function CampaignListPage() {
 
   return (
     <section className="space-y-4">
-      <h1 className="text-2xl font-semibold">Campaigns</h1>
-      <div role="group" aria-label="Filter" className="flex gap-2">
+      <h1 className="text-2xl font-semibold">{t("Campaigns")}</h1>
+      <div role="group" aria-label={t("Filter")} className="flex gap-2">
         {FILTERS.map(({ value, label }) => (
           <Button
             key={value}
@@ -210,7 +219,7 @@ export function CampaignListPage() {
             aria-pressed={filter === value}
             onClick={() => select(value)}
           >
-            {label}
+            {t(label)}
           </Button>
         ))}
       </div>

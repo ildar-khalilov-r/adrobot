@@ -4,7 +4,7 @@ import type { DraftRemoved } from "./draft";
 import { removalNote } from "./RemovedSection";
 
 const REMOVED_AT = "2026-11-20T10:00:00Z";
-const WHEN = new Date(REMOVED_AT).toLocaleString();
+const WHEN = new Date(REMOVED_AT).toLocaleString("en");
 
 function entry(overrides: Partial<DraftRemoved>): DraftRemoved {
   return {
